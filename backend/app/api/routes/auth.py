@@ -1,0 +1,186 @@
+"""JWT authentication endpoints (login, refresh rotation, logout, current user)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.deps import get_client_ip, get_current_user
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_token,
+    verify_password,
+)
+from app.models.user import RefreshToken, User
+from app.schemas.auth import (
+    LoginRequest,
+    LogoutRequest,
+    RefreshRequest,
+    TokenPairResponse,
+    UserResponse,
+)
+from app.services.audit_service import record_audit
+
+router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+def _issue_pair(db: Session, user: User) -> TokenPairResponse:
+    access_token, expires_in = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        role=user.role,
+        full_name=user.full_name,
+    )
+    refresh_token, jti, refresh_exp = create_refresh_token(user.id)
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            jti=jti,
+            token_hash=hash_token(refresh_token),
+            expires_at=refresh_exp,
+        )
+    )
+    return TokenPairResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=expires_in,
+        user=UserResponse.model_validate(user),
+    )
+
+
+@router.post("/login", response_model=TokenPairResponse, summary="Authenticate and issue JWT access + refresh tokens")
+def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)) -> TokenPairResponse:
+    email = payload.email.lower().strip()
+    user = db.scalar(select(User).where(User.email == email))
+    ip = get_client_ip(request)
+
+    if user is None or not verify_password(payload.password, user.password_hash):
+        record_audit(
+            db,
+            action="auth.login_failed",
+            resource_type="user",
+            resource_id=email,
+            actor_email=email,
+            actor_role="anonymous",
+            ip_address=ip,
+            details={"reason": "invalid_credentials"},
+            commit=True,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
+        )
+
+    if not user.is_active:
+        record_audit(
+            db,
+            action="auth.login_blocked",
+            resource_type="user",
+            resource_id=str(user.id),
+            actor=user,
+            ip_address=ip,
+            details={"reason": "account_disabled"},
+            commit=True,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is deactivated. Contact an administrator.",
+        )
+
+    user.last_login_at = datetime.now(UTC)
+    pair = _issue_pair(db, user)
+    record_audit(
+        db,
+        action="auth.login",
+        resource_type="user",
+        resource_id=str(user.id),
+        actor=user,
+        ip_address=ip,
+        details={"role": user.role},
+        commit=False,
+    )
+    db.commit()
+    return pair
+
+
+@router.post("/refresh", response_model=TokenPairResponse, summary="Rotate refresh token and issue a fresh token pair")
+def refresh(payload: RefreshRequest, db: Session = Depends(get_db)) -> TokenPairResponse:
+    try:
+        decoded = decode_token(payload.refresh_token, expected_type="refresh")
+        user_id = int(decoded["sub"])
+        jti = str(decoded["jti"])
+    except (jwt.PyJWTError, KeyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token",
+        ) from exc
+
+    stored = db.scalar(select(RefreshToken).where(RefreshToken.jti == jti))
+    if stored is None or stored.revoked_at is not None or stored.token_hash != hash_token(payload.refresh_token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked or is invalid",
+        )
+
+    now = datetime.now(UTC)
+    exp = stored.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=UTC)
+    if exp < now:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has expired",
+        )
+
+    user = db.get(User, user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account is inactive",
+        )
+
+    stored.revoked_at = now
+    pair = _issue_pair(db, user)
+    db.commit()
+    return pair
+
+
+@router.post("/logout", summary="Revoke refresh token and log out")
+def logout(
+    payload: LogoutRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    if payload.refresh_token:
+        try:
+            decoded = decode_token(payload.refresh_token, expected_type="refresh")
+            jti = str(decoded["jti"])
+            stored = db.scalar(select(RefreshToken).where(RefreshToken.jti == jti, RefreshToken.user_id == current_user.id))
+            if stored and stored.revoked_at is None:
+                stored.revoked_at = datetime.now(UTC)
+        except jwt.PyJWTError:
+            pass
+
+    record_audit(
+        db,
+        action="auth.logout",
+        resource_type="user",
+        resource_id=str(current_user.id),
+        actor=current_user,
+        ip_address=get_client_ip(request),
+        commit=True,
+    )
+    return {"status": "logged_out"}
+
+
+@router.get("/me", response_model=UserResponse, summary="Get authenticated user profile")
+def me(current_user: User = Depends(get_current_user)) -> UserResponse:
+    return UserResponse.model_validate(current_user)

@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: risklens-backend
+    runtime: docker
+    rootDir: .
+    dockerfilePath: ./backend/Dockerfile
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false # Set to Neon PostgreSQL connection string (postgresql+psycopg://...?sslmode=require)
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        sync: false # Set to your Vercel production URL
+      - key: SEED_DEMO_DATA
+        value: "true"
+      - key: SEED_ADMIN_EMAIL
+        sync: false
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
+      - key: SEED_ANALYST_EMAIL
+        sync: false
+      - key: SEED_ANALYST_PASSWORD
+        sync: false
+      - key: ML_ARTIFACTS_DIR
+        value: /app/ml/artifacts

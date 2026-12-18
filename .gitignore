@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+coverage/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+
+# Local Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Large Raw Datasets
+data/*.csv
+!data/sample_batch.csv
+data/raw/
+
+# Generated ML Models
+ml/artifacts/*.joblib
+ml/artifacts/*.pkl
+ml/artifacts/*.onnx
+
+# Deployment
+.vercel/
+.netlify/
+
+# IDE & Editors
+.idea/
+.vscode/
+*.swp
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
