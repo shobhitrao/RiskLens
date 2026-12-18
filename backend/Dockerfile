@@ -38,9 +38,11 @@ COPY ml /app/ml
 COPY data /app/data
 COPY backend /app/backend
 
+# Bake trained ML & SHAP artifacts into the image (gitignored *.joblib)
+RUN python -m ml.train
+
 WORKDIR /app/backend
 
-# Generate trained artifacts on first boot only if missing, migrate DB, start server
 EXPOSE 8000
 
 CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
