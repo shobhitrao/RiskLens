@@ -1,5 +1,6 @@
 # 🛡️ RiskLens
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Open%20RiskLens-6366F1?style=for-the-badge&logo=vercel&logoColor=white)](https://risklens-pied.vercel.app/)
 [![CI](https://github.com/shobhitrao/RiskLens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shobhitrao/RiskLens/actions/workflows/ci.yml)
 ### AI-Powered Transaction Fraud Detection & Risk Intelligence Platform
 
