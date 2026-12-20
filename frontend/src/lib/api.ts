@@ -4,9 +4,14 @@ export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') || '/api/v1'
 
 export function buildWsUrl(): string {
-  const configured = import.meta.env.VITE_WS_URL
+  const configured = import.meta.env.VITE_WS_URL?.trim()
   if (configured) {
     return configured
+  }
+  if (/^https?:\/\//i.test(API_BASE_URL)) {
+    const apiUrl = new URL(API_BASE_URL)
+    const wsProto = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+    return `${wsProto}//${apiUrl.host}/ws/live`
   }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${proto}//${window.location.host}/ws/live`
