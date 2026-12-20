@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Briefcase, MessageSquarePlus, Save } from 'lucide-react'
+import { ArrowLeft, Briefcase, Download, MessageSquarePlus, Save } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -149,7 +149,7 @@ export function CasesPage() {
         title="Cases"
         subtitle="Assign investigators, update status, and record notes"
         actions={
-          <Select id="cases-status-filter" aria-label="Filter cases by status" className="w-full sm:w-44" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <Select id="cases-status-filter" aria-label="Filter cases by status" className="h-9 sm:h-8 w-full sm:w-44 text-xs" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="all">All statuses</option>
             <option value="open">Open</option>
             <option value="investigating">Investigating</option>
@@ -215,9 +215,12 @@ export function CasesPage() {
               </Button>
             )}
             {!selectedCase ? (
-              <Card className="p-10 text-center">
+              <Card className="p-10 text-center space-y-2">
                 <Briefcase className="h-5 w-5 mx-auto text-muted-foreground" strokeWidth={1.5} />
-                <div className="mt-2 text-sm font-medium">Select a case</div>
+                <div className="text-sm font-medium text-foreground">Select a case</div>
+                <p className="text-xs text-muted-foreground">
+                  Update disposition status, assign an investigator, and log investigation notes.
+                </p>
               </Card>
             ) : (
               <div key={selectedCase.id} className="rl-fade-in space-y-4">
@@ -232,9 +235,33 @@ export function CasesPage() {
                           isSimulated={selectedCase.transaction.is_simulated}
                         />
                       </div>
-                      <span className="text-xs text-muted-foreground font-mono">
-                        Updated {formatDateTime(selectedCase.updated_at)}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-muted-foreground font-mono">
+                          Updated {formatDateTime(selectedCase.updated_at)}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const payload = {
+                              exported_at: new Date().toISOString(),
+                              case: selectedCase,
+                            }
+                            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+                            const url = URL.createObjectURL(blob)
+                            const a = document.createElement('a')
+                            a.href = url
+                            a.download = `risklens_${selectedCase.case_ref}.json`
+                            document.body.appendChild(a)
+                            a.click()
+                            a.remove()
+                            window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" strokeWidth={1.5} /> Dossier JSON
+                        </Button>
+                      </div>
                     </div>
                     <CardDescription>
                       {selectedCase.transaction.txn_ref} · {formatCurrency(selectedCase.transaction.amount)} · {selectedCase.transaction.tx_type}

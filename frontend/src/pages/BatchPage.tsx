@@ -61,6 +61,15 @@ export function BatchPage() {
     }
   }
 
+  const handleDownloadCsv = async (path: string, filename: string) => {
+    setError(null)
+    try {
+      await downloadAuthenticatedCsv(path, filename)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download CSV')
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -70,7 +79,7 @@ export function BatchPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => downloadAuthenticatedCsv('/batch/template', 'risklens_batch_template.csv')}
+            onClick={() => void handleDownloadCsv('/batch/template', 'risklens_batch_template.csv')}
           >
             <Download className="h-4 w-4" strokeWidth={1.5} /> Sample template
           </Button>
@@ -188,7 +197,7 @@ export function BatchPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => downloadAuthenticatedCsv(`/batch/jobs/${job.id}/export`, `${job.job_ref}_scored.csv`)}
+                        onClick={() => void handleDownloadCsv(`/batch/jobs/${job.id}/export`, `${job.job_ref}_scored.csv`)}
                       >
                         <Download className="h-3.5 w-3.5" strokeWidth={1.5} /> CSV
                       </Button>
@@ -232,7 +241,7 @@ export function BatchPage() {
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => downloadAuthenticatedCsv(`/batch/jobs/${job.id}/export`, `${job.job_ref}_scored.csv`)}
+                            onClick={() => void handleDownloadCsv(`/batch/jobs/${job.id}/export`, `${job.job_ref}_scored.csv`)}
                           >
                             <Download className="h-3.5 w-3.5" strokeWidth={1.5} /> CSV
                           </Button>

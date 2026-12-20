@@ -21,8 +21,14 @@ def health_check(db: Session = Depends(get_db)) -> dict:
     except Exception:
         db_ok = False
 
-    active = get_active_model(db) if db_ok else None
     cfg = get_settings()
+    if cfg.app_env.lower() == "production":
+        return {
+            "status": "ok" if db_ok else "degraded",
+            "service": cfg.app_name,
+        }
+
+    active = get_active_model(db) if db_ok else None
     return {
         "status": "ok" if db_ok else "degraded",
         "service": cfg.app_name,

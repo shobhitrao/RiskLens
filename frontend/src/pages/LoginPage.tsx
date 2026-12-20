@@ -34,6 +34,7 @@ export function LoginPage() {
   }
 
   const fillDemo = (role: 'admin' | 'analyst') => {
+    if (!import.meta.env.DEV) return
     if (role === 'admin') {
       setEmail('admin@risklens.io')
       setPassword('ChangeMeAdmin!123')
@@ -123,22 +124,24 @@ export function LoginPage() {
             </Button>
           </form>
 
-          <div className="border-t border-border pt-4 space-y-2.5">
-            <div className="text-xs text-muted-foreground">
-              Seeded local accounts
+          {import.meta.env.DEV && (
+            <div className="border-t border-border pt-4 space-y-2.5">
+              <div className="text-xs text-muted-foreground">
+                Seeded local accounts
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('admin')}>
+                  Fill admin
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('analyst')}>
+                  Fill analyst
+                </Button>
+              </div>
+              <p className="text-[11px] text-muted-foreground font-mono">
+                admin@risklens.io · analyst@risklens.io
+              </p>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('admin')}>
-                Fill admin
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('analyst')}>
-                Fill analyst
-              </Button>
-            </div>
-            <p className="text-[11px] text-muted-foreground font-mono">
-              admin@risklens.io · analyst@risklens.io
-            </p>
-          </div>
+          )}
         </Card>
 
         <p className="text-xs text-muted-foreground">

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   BarChart3,
@@ -12,6 +12,7 @@ import {
   Radio,
   ScanSearch,
   ScrollText,
+  Search,
   Settings,
   ShieldAlert,
   SlidersHorizontal,
@@ -21,6 +22,8 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
+import { apiFetch } from '@/lib/api'
+import type { Paginated, Transaction } from '@/types'
 import { useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/context/ThemeContext'
 import { useLiveStream } from '@/context/LiveStreamContext'
@@ -56,17 +59,6 @@ const ADMIN_NAV: NavItem[] = [
   { to: '/settings', label: 'Settings & rules', icon: Settings },
 ]
 
-export function BrandMark({ className }: { className?: string }) {
-  return (
-    <img
-      src="/brand/risklens-mark.png?v=3"
-      alt="RiskLens"
-      className={cn('h-7 w-7 shrink-0 object-contain select-none', className)}
-      draggable={false}
-    />
-  )
-}
-
 export function BrandLogo({ className }: { className?: string }) {
   const { theme } = useTheme()
   return (
@@ -77,6 +69,9 @@ export function BrandLogo({ className }: { className?: string }) {
           : '/brand/risklens-logo-light.png?v=3'
       }
       alt="RiskLens"
+      width={192}
+      height={42}
+      decoding="async"
       className={cn('h-10 w-auto max-w-full object-contain select-none', className)}
       draggable={false}
     />
@@ -88,17 +83,63 @@ export function AppShell() {
   const { theme, toggleTheme } = useTheme()
   const { connectionStatus, streamStatus, unreadAlertsCount, clearUnreadAlerts } = useLiveStream()
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteQuery, setPaletteQuery] = useState('')
+  const [paletteTxns, setPaletteTxns] = useState<Transaction[]>([])
+  const [paletteIdx, setPaletteIdx] = useState(0)
   const navigate = useNavigate()
   const location = useLocation()
 
+  const filteredNavItems = [...CORE_NAV, ...ANALYSIS_NAV, ...ADMIN_NAV].filter(
+    (item) => (!item.adminOnly || isAdmin) && item.label.toLowerCase().includes(paletteQuery.trim().toLowerCase()),
+  )
+  const totalPaletteResults = filteredNavItems.length + paletteTxns.length
+
   useEffect(() => {
-    if (!sidebarOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSidebarOpen(false)
+    setPaletteIdx(0)
+  }, [paletteQuery, paletteOpen])
+
+  const executePaletteIndex = (idx: number) => {
+    if (idx < filteredNavItems.length) {
+      const item = filteredNavItems[idx]
+      if (!item) return
+      setPaletteOpen(false)
+      navigate(item.to)
+      return
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [sidebarOpen])
+    const txn = paletteTxns[idx - filteredNavItems.length]
+    if (!txn) return
+    setPaletteOpen(false)
+    navigate(`/transactions?search=${encodeURIComponent(txn.txn_ref)}`)
+  }
+
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      } else if (e.key === 'Escape') {
+        setPaletteOpen(false)
+        setSidebarOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onShortcut)
+    return () => window.removeEventListener('keydown', onShortcut)
+  }, [])
+
+  useEffect(() => {
+    if (!paletteOpen || !paletteQuery.trim()) {
+      setPaletteTxns([])
+      return
+    }
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({ search: paletteQuery.trim(), page_size: '5' })
+      void apiFetch<Paginated<Transaction>>(`/transactions?${params.toString()}`)
+        .then((res) => setPaletteTxns(res.items))
+        .catch(() => setPaletteTxns([]))
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [paletteOpen, paletteQuery])
 
   const handleLogout = async () => {
     await logout()
@@ -148,21 +189,31 @@ export function AppShell() {
                 }}
                 className={({ isActive }) =>
                   cn(
-                    'flex h-10 lg:h-9 items-center justify-between gap-2 rounded-lg px-3 text-[13px] font-medium transition-[color,background-color,box-shadow,transform] duration-150 ease-ui active:scale-[0.98]',
+                    'group relative flex h-10 lg:h-9 items-center justify-between gap-2 rounded-lg px-3 text-[13px] font-medium transition-[color,background-color,box-shadow,transform] duration-150 ease-ui active:scale-[0.98]',
                     isActive
                       ? 'rl-shadow-control bg-secondary text-foreground'
                       : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground hover:translate-x-[2px]',
                   )
                 }
               >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="h-4 w-4 shrink-0" strokeWidth={1.5} />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {badgeCount > 0 && (
-                  <span className="text-[11px] font-mono tabular-nums text-red-600 dark:text-red-400">
-                    {badgeCount > 99 ? '99+' : badgeCount}
-                  </span>
+                {({ isActive }) => (
+                  <>
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-0.5 rounded-r-full bg-[hsl(var(--accent))]"
+                      />
+                    )}
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0 transition-transform duration-150 ease-ui group-hover:translate-x-[1px]" strokeWidth={1.5} />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {badgeCount > 0 && (
+                      <span className="text-[11px] font-mono tabular-nums text-red-600 dark:text-red-400">
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    )}
+                  </>
                 )}
               </NavLink>
             )
@@ -174,6 +225,12 @@ export function AppShell() {
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[80] focus:rounded-lg focus:border focus:border-border focus:bg-card focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+      >
+        Skip to main content
+      </a>
       {sidebarOpen && (
         <div
           className="rl-backdrop-in fixed inset-0 z-30 bg-black/50 lg:hidden"
@@ -183,11 +240,11 @@ export function AppShell() {
 
       <aside
         className={cn(
-          'rl-shadow-sidebar fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-border bg-[hsl(var(--sidebar))] transition-transform duration-200 ease-ui lg:static lg:translate-x-0',
+          'rl-shadow-sidebar fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-border bg-[hsl(var(--sidebar))] transition-transform duration-200 ease-ui lg:sticky lg:top-0 lg:h-screen lg:h-dvh lg:translate-x-0',
           sidebarOpen ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <div className="flex h-16 lg:h-[72px] items-center justify-between lg:justify-center border-b border-border px-4 lg:px-6">
+        <div className="flex h-16 lg:h-[72px] shrink-0 items-center justify-between lg:justify-center border-b border-border px-4 lg:px-6">
           <NavLink
             to="/"
             onClick={() => setSidebarOpen(false)}
@@ -206,13 +263,13 @@ export function AppShell() {
           </Button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4">
+        <nav aria-label="Primary navigation" className="flex-1 min-h-0 overflow-y-auto px-3 py-4">
           {renderGroup('Monitoring', CORE_NAV, true)}
           {renderGroup('Analysis', ANALYSIS_NAV)}
           {renderGroup('Governance', ADMIN_NAV)}
         </nav>
 
-        <div className="border-t border-border p-4 space-y-3">
+        <div className="shrink-0 border-t border-border p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="min-w-0">
               <div className="truncate text-[13px] font-medium text-foreground">{user?.full_name}</div>
@@ -255,21 +312,41 @@ export function AppShell() {
             </span>
           </div>
 
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={toggleTheme}
-            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-          >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4 transition-transform duration-200 ease-ui group-hover:rotate-12" strokeWidth={1.5} />
-            ) : (
-              <Moon className="h-4 w-4 transition-transform duration-200 ease-ui group-hover:-rotate-12" strokeWidth={1.5} />
-            )}
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setPaletteQuery('')
+                setPaletteOpen(true)
+              }}
+              aria-label="Open quick jump search"
+              className="gap-2 text-muted-foreground"
+            >
+              <Search className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span className="hidden sm:inline text-xs">Quick jump</span>
+              <kbd className="hidden md:inline-flex items-center rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                Ctrl+K
+              </kbd>
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={toggleTheme}
+              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4 transition-transform duration-200 ease-ui group-hover:rotate-12" strokeWidth={1.5} />
+              ) : (
+                <Moon className="h-4 w-4 transition-transform duration-200 ease-ui group-hover:-rotate-12" strokeWidth={1.5} />
+              )}
+            </Button>
+          </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1520px] w-full mx-auto">
+        <main id="main-content" className="flex-1 p-4 sm:p-6 max-w-[1520px] w-full mx-auto">
           <div key={location.pathname} className="rl-page-enter space-y-5 sm:space-y-6">
             <Outlet />
           </div>
@@ -282,6 +359,104 @@ export function AppShell() {
           <span className="font-mono shrink-0">v1.0</span>
         </footer>
       </div>
+
+      {paletteOpen && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-16 sm:pt-24 px-4 rl-backdrop-in">
+          <div className="absolute inset-0" onClick={() => setPaletteOpen(false)} />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick jump navigation"
+            className="rl-modal-in rl-shadow-drawer relative z-10 w-full max-w-lg overflow-hidden rounded-xl border border-border bg-card"
+          >
+            <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+              <Search className="h-4 w-4 text-muted-foreground shrink-0" strokeWidth={1.5} />
+              <input
+                autoFocus
+                type="text"
+                value={paletteQuery}
+                onChange={(e) => setPaletteQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (totalPaletteResults === 0) return
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault()
+                    setPaletteIdx((i) => (i + 1) % totalPaletteResults)
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setPaletteIdx((i) => (i - 1 + totalPaletteResults) % totalPaletteResults)
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault()
+                    executePaletteIndex(paletteIdx)
+                  }
+                }}
+                placeholder="Jump to module or search TXN ref / location"
+                className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+              />
+              <Button type="button" variant="ghost" size="icon" onClick={() => setPaletteOpen(false)} aria-label="Close quick jump">
+                <X className="h-4 w-4" strokeWidth={1.5} />
+              </Button>
+            </div>
+            <div className="max-h-80 overflow-y-auto divide-y divide-border p-2 text-xs">
+              {totalPaletteResults === 0 ? (
+                <div className="px-3 py-6 text-center text-muted-foreground">
+                  No matching modules or transactions
+                </div>
+              ) : (
+                <>
+                  {filteredNavItems.length > 0 && (
+                    <div className="py-1">
+                      <div className="px-2 py-1 text-[11px] text-muted-foreground">Modules</div>
+                      {filteredNavItems.map((item, idx) => {
+                        const Icon = item.icon
+                        const active = idx === paletteIdx
+                        return (
+                          <button
+                            key={item.to}
+                            type="button"
+                            onMouseEnter={() => setPaletteIdx(idx)}
+                            onClick={() => executePaletteIndex(idx)}
+                            className={cn(
+                              'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-foreground cursor-pointer transition-colors',
+                              active ? 'bg-secondary font-medium' : 'hover:bg-secondary/70',
+                            )}
+                          >
+                            <Icon className="h-4 w-4 text-muted-foreground shrink-0" strokeWidth={1.5} />
+                            <span>{item.label}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                  {paletteTxns.length > 0 && (
+                    <div className="py-1">
+                      <div className="px-2 py-1 text-[11px] text-muted-foreground">Matching transactions</div>
+                      {paletteTxns.map((txn, tIdx) => {
+                        const flatIdx = filteredNavItems.length + tIdx
+                        const active = flatIdx === paletteIdx
+                        return (
+                          <button
+                            key={txn.id}
+                            type="button"
+                            onMouseEnter={() => setPaletteIdx(flatIdx)}
+                            onClick={() => executePaletteIndex(flatIdx)}
+                            className={cn(
+                              'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left cursor-pointer transition-colors',
+                              active ? 'bg-secondary' : 'hover:bg-secondary/70',
+                            )}
+                          >
+                            <span className="font-mono font-medium text-foreground">{txn.txn_ref} · {txn.tx_type}</span>
+                            <span className="font-mono tabular-nums text-muted-foreground">{txn.combined_score.toFixed(0)} · {txn.risk_level}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

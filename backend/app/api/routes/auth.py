@@ -6,11 +6,13 @@ from datetime import UTC, datetime
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_client_ip, get_current_user
+from app.core.rate_limit import enforce_rate_limit
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -58,6 +60,12 @@ def _issue_pair(db: Session, user: User) -> TokenPairResponse:
 @router.post("/login", response_model=TokenPairResponse, summary="Authenticate and issue JWT access + refresh tokens")
 def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)) -> TokenPairResponse:
     email = payload.email.lower().strip()
+    enforce_rate_limit(
+        request,
+        scope="auth_login",
+        max_requests=get_settings().login_rate_limit_per_minute,
+        subject=email,
+    )
     user = db.scalar(select(User).where(User.email == email))
     ip = get_client_ip(request)
 
@@ -111,7 +119,12 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
 
 
 @router.post("/refresh", response_model=TokenPairResponse, summary="Rotate refresh token and issue a fresh token pair")
-def refresh(payload: RefreshRequest, db: Session = Depends(get_db)) -> TokenPairResponse:
+def refresh(payload: RefreshRequest, request: Request, db: Session = Depends(get_db)) -> TokenPairResponse:
+    enforce_rate_limit(
+        request,
+        scope="auth_refresh",
+        max_requests=get_settings().refresh_rate_limit_per_minute,
+    )
     try:
         decoded = decode_token(payload.refresh_token, expected_type="refresh")
         user_id = int(decoded["sub"])
@@ -123,7 +136,29 @@ def refresh(payload: RefreshRequest, db: Session = Depends(get_db)) -> TokenPair
         ) from exc
 
     stored = db.scalar(select(RefreshToken).where(RefreshToken.jti == jti))
-    if stored is None or stored.revoked_at is not None or stored.token_hash != hash_token(payload.refresh_token):
+    if stored is None or stored.token_hash != hash_token(payload.refresh_token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked or is invalid",
+        )
+
+    if stored.revoked_at is not None:
+        # Refresh token replay detected: revoke all active sessions for this user
+        now = datetime.now(UTC)
+        db.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == stored.user_id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+        record_audit(
+            db,
+            action="auth.refresh_reuse_detected",
+            resource_type="user",
+            resource_id=str(stored.user_id),
+            ip_address=get_client_ip(request),
+            details={"jti": jti},
+            commit=True,
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token has been revoked or is invalid",

@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_client_ip, get_current_user, require_roles
+from app.models.case import FraudCase
 from app.models.ml_model import MLModelRecord
+from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.platform import MLModelResponse
 from app.services.audit_service import record_audit
@@ -26,6 +28,57 @@ def list_models(
         select(MLModelRecord).order_by(desc(MLModelRecord.is_active), desc(MLModelRecord.pr_auc))
     ).all()
     return [MLModelResponse.model_validate(m) for m in models]
+
+
+@router.get("/telemetry", summary="Live score calibration histogram and analyst adjudication feedback telemetry")
+def get_model_telemetry(
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    scores = db.execute(
+        select(Transaction.combined_score, Transaction.ml_model_key, Transaction.is_flagged)
+    ).all()
+    buckets = [{"range": f"{i * 10}–{i * 10 + 10}", "total": 0, "flagged": 0} for i in range(10)]
+    model_stats: dict[str, dict[str, float | int]] = {}
+
+    for score, model_key, is_flagged in scores:
+        idx = min(9, max(0, int(float(score) // 10)))
+        buckets[idx]["total"] += 1
+        if is_flagged:
+            buckets[idx]["flagged"] += 1
+        ms = model_stats.setdefault(model_key, {"count": 0, "flagged": 0, "score_sum": 0.0})
+        ms["count"] = int(ms["count"]) + 1
+        ms["flagged"] = int(ms["flagged"]) + (1 if is_flagged else 0)
+        ms["score_sum"] = float(ms["score_sum"]) + float(score)
+
+    adjudicated_rows = db.execute(
+        select(FraudCase.status, Transaction.is_flagged, Transaction.ml_model_key)
+        .join(FraudCase.transaction)
+        .where(FraudCase.status.in_(["confirmed_fraud", "false_alarm"]))
+    ).all()
+
+    confirmed = sum(1 for st, _flg, _mk in adjudicated_rows if st == "confirmed_fraud")
+    false_alarm = sum(1 for st, _flg, _mk in adjudicated_rows if st == "false_alarm")
+    adjudicated_total = confirmed + false_alarm
+
+    return {
+        "total_scored": len(scores),
+        "adjudicated_total": adjudicated_total,
+        "confirmed_fraud": confirmed,
+        "false_alarm": false_alarm,
+        "analyst_precision_pct": round((confirmed / adjudicated_total) * 100.0, 1) if adjudicated_total else None,
+        "false_alarm_rate_pct": round((false_alarm / adjudicated_total) * 100.0, 1) if adjudicated_total else None,
+        "score_histogram": buckets,
+        "by_model": [
+            {
+                "model_key": mk,
+                "scored_count": int(st["count"]),
+                "flagged_count": int(st["flagged"]),
+                "avg_score": round(float(st["score_sum"]) / max(1, int(st["count"])), 1),
+            }
+            for mk, st in sorted(model_stats.items(), key=lambda x: int(x[1]["count"]), reverse=True)
+        ],
+    }
 
 
 @router.post("/{model_key}/activate", response_model=MLModelResponse, summary="Switch active scoring ML model (Admin only)")

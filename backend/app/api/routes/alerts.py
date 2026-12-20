@@ -15,6 +15,7 @@ from app.models.case import CaseNote, FraudCase
 from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.transactions import (
+    BulkCaseUpdateRequest,
     CaseNoteCreateRequest,
     CaseNoteResponse,
     CaseResponse,
@@ -84,7 +85,11 @@ def _list_cases_query(
 
     total = int(db.scalar(count_stmt) or 0)
     rows = (
-        db.scalars(stmt.order_by(desc(FraudCase.created_at)).offset((page - 1) * page_size).limit(page_size))
+        db.scalars(
+            stmt.order_by(desc(FraudCase.created_at), desc(FraudCase.id))
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
         .unique()
         .all()
     )
@@ -250,3 +255,36 @@ def add_case_note(
         body=note.body,
         created_at=note.created_at,
     )
+
+
+@router.post("/cases/bulk-update", summary="Bulk update disposition status across selected fraud cases")
+def bulk_update_cases(
+    payload: BulkCaseUpdateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    unique_ids = list(dict.fromkeys(payload.case_ids))
+    cases = db.scalars(select(FraudCase).where(FraudCase.id.in_(unique_ids))).all()
+    if not cases:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No matching cases found")
+
+    now = datetime.now(UTC)
+    for c in cases:
+        c.status = payload.status
+        c.resolved_at = now if payload.status in ("confirmed_fraud", "false_alarm") else None
+        if payload.resolution_summary is not None:
+            c.resolution_summary = payload.resolution_summary
+
+    record_audit(
+        db,
+        action="case.bulk_updated",
+        resource_type="fraud_case",
+        resource_id=f"{len(cases)}_cases",
+        actor=current_user,
+        ip_address=get_client_ip(request),
+        details={"case_ids": [c.id for c in cases], "status": payload.status},
+        commit=False,
+    )
+    db.commit()
+    return {"updated_count": len(cases), "status": payload.status}

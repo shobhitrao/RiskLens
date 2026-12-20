@@ -12,6 +12,7 @@ from app.models.case import FraudCase
 from app.models.ml_model import MLModelRecord
 from app.models.settings import RiskSettings
 from app.models.transaction import Transaction
+from app.models.watchlist import WatchlistEntry
 from app.services.feature_bridge import compute_candidate_balances
 from app.services.ml_service import ml_manager
 from app.services.rule_engine import evaluate_rules, load_enabled_rules
@@ -34,6 +35,70 @@ def get_active_model(db: Session) -> MLModelRecord | None:
     if active is None:
         active = db.scalar(select(MLModelRecord).limit(1))
     return active
+
+
+def load_active_watchlist(db: Session) -> dict[tuple[str, str], WatchlistEntry]:
+    rows = db.scalars(select(WatchlistEntry).where(WatchlistEntry.is_active.is_(True))).all()
+    return {(r.entity_type, r.match_value): r for r in rows}
+
+
+def evaluate_watchlist(
+    *,
+    name_orig: str,
+    name_dest: str,
+    merchant_name: str | None,
+    location: str | None,
+    watchlist_map: dict[tuple[str, str], WatchlistEntry],
+) -> tuple[float, bool, list[dict[str, Any]]]:
+    if not watchlist_map:
+        return 0.0, False, []
+
+    candidates: list[tuple[str, str]] = [
+        ("account", name_orig.strip().lower()),
+        ("account", name_dest.strip().lower()),
+    ]
+    if merchant_name and merchant_name.strip():
+        candidates.append(("merchant", merchant_name.strip().lower()))
+    if location and location.strip():
+        candidates.append(("location", location.strip().lower()))
+
+    delta = 0.0
+    force_flag = False
+    hits: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+
+    for etype, mval in candidates:
+        entry = watchlist_map.get((etype, mval))
+        if entry is None or entry.id in seen_ids:
+            continue
+        seen_ids.add(entry.id)
+        if entry.list_type == "block":
+            delta += 45.0
+            force_flag = True
+            hits.append(
+                {
+                    "code": f"watchlist_block_{etype}",
+                    "name": f"Watchlist Blocklist ({etype.title()})",
+                    "points": 45,
+                    "reason": f"Matched blocklisted {etype}: {entry.display_value}"
+                    + (f" ({entry.reason})" if entry.reason else ""),
+                    "category": "watchlist",
+                }
+            )
+        else:
+            delta -= 25.0
+            hits.append(
+                {
+                    "code": f"watchlist_trust_{etype}",
+                    "name": f"Trusted Allowlist ({etype.title()})",
+                    "points": -25,
+                    "reason": f"Matched trusted {etype}: {entry.display_value}"
+                    + (f" ({entry.reason})" if entry.reason else ""),
+                    "category": "watchlist",
+                }
+            )
+
+    return delta, force_flag, hits
 
 
 def compute_hybrid_outcome(
@@ -92,17 +157,22 @@ def score_and_persist_transaction(
     cached_rules: dict[str, Any] | None = None,
     cached_settings: RiskSettings | None = None,
     cached_model: MLModelRecord | None = None,
+    cached_watchlist: dict[tuple[str, str], WatchlistEntry] | None = None,
 ) -> Transaction:
     risk_settings = cached_settings or get_risk_settings(db)
     enabled_rules = cached_rules if cached_rules is not None else load_enabled_rules(db)
     active_model = cached_model if cached_model is not None else get_active_model(db)
+    watchlist_map = cached_watchlist if cached_watchlist is not None else load_active_watchlist(db)
 
-    tx_type = str(record.get("type", "PAYMENT")).upper()
-    amount = float(record.get("amount", 0.0))
-    old_org = float(record.get("oldbalanceOrg", 0.0))
-    old_dest = float(record.get("oldbalanceDest", 0.0))
-    name_orig = str(record.get("nameOrig", f"C{uuid.uuid4().int % 900000000 + 100000000}"))
-    name_dest = str(record.get("nameDest", f"C{uuid.uuid4().int % 900000000 + 100000000}"))
+    tx_type = str(record.get("type") or "PAYMENT").upper()
+    raw_amount = record.get("amount")
+    amount = float(raw_amount if raw_amount is not None else 0.0)
+    raw_old_org = record.get("oldbalanceOrg")
+    old_org = float(raw_old_org if raw_old_org is not None else 0.0)
+    raw_old_dest = record.get("oldbalanceDest")
+    old_dest = float(raw_old_dest if raw_old_dest is not None else 0.0)
+    name_orig = str(record.get("nameOrig") or f"C{uuid.uuid4().int % 900000000 + 100000000}")
+    name_dest = str(record.get("nameDest") or f"C{uuid.uuid4().int % 900000000 + 100000000}")
     dest_is_merchant = name_dest.upper().startswith("M")
 
     new_org, new_dest = compute_candidate_balances(
@@ -115,7 +185,8 @@ def score_and_persist_transaction(
         new_balance_dest=record.get("newbalanceDest"),
     )
 
-    step = int(record.get("step", 14))
+    raw_step = record.get("step")
+    step = int(raw_step if raw_step is not None else 14)
     if record.get("hour_of_day") is not None:
         hour = int(record["hour_of_day"]) % 24
         step = (step // 24) * 24 + hour
@@ -134,6 +205,17 @@ def score_and_persist_transaction(
     }
 
     rule_score, triggered_rules = evaluate_rules(normalized, enabled_rules)
+    watchlist_delta, watchlist_flag, watchlist_hits = evaluate_watchlist(
+        name_orig=name_orig,
+        name_dest=name_dest,
+        merchant_name=record.get("merchant_name"),
+        location=record.get("location"),
+        watchlist_map=watchlist_map,
+    )
+    if watchlist_hits:
+        rule_score = min(100.0, max(0.0, rule_score + watchlist_delta))
+        triggered_rules = [*watchlist_hits, *triggered_rules]
+
     ml_result = (
         precomputed_ml
         if precomputed_ml is not None
@@ -149,6 +231,10 @@ def score_and_persist_transaction(
         risk_settings=risk_settings,
         has_active_model=has_model,
     )
+    if watchlist_flag:
+        is_flagged = True
+        if risk_level == "low":
+            risk_level = "medium"
 
     txn = Transaction(
         txn_ref=record.get("txn_ref") or _new_ref("TXN"),

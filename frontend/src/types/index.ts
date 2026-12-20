@@ -342,3 +342,76 @@ export interface ReportSummary {
   by_type: Array<{ type: string; count: number }>
   case_status: Array<{ status: string; count: number }>
 }
+
+export type WatchlistEntityType = 'account' | 'merchant' | 'location'
+export type WatchlistListType = 'block' | 'trust'
+
+export interface WatchlistEntry {
+  id: number
+  entity_type: WatchlistEntityType
+  match_value: string
+  display_value: string
+  list_type: WatchlistListType
+  reason: string | null
+  is_active: boolean
+  created_at: string
+}
+
+export interface ThresholdImpactResult {
+  total_evaluated: number
+  current_flagged: number
+  projected_flagged: number
+  delta_flagged: number
+  current_distribution: Record<RiskLevel, number>
+  projected_distribution: Record<RiskLevel, number>
+  labeled_count: number
+  current_precision_pct: number | null
+  projected_precision_pct: number | null
+  current_recall_pct: number | null
+  projected_recall_pct: number | null
+}
+
+export interface EntityAccountProfile {
+  identifier: string
+  count: number
+  flagged_count: number
+  confirmed_fraud_count: number
+  total_amount: number
+  avg_score: number
+  locations: string[]
+  devices: string[]
+  watchlist_status: WatchlistListType | null
+  recent: Array<{
+    id: number
+    txn_ref: string
+    tx_type: string
+    amount: number
+    combined_score: number
+    risk_level: RiskLevel
+    is_flagged: boolean
+    created_at: string | null
+  }>
+}
+
+export interface EntityProfileResponse {
+  origin: EntityAccountProfile | null
+  destination: EntityAccountProfile | null
+  merchant_watchlist_status: WatchlistListType | null
+  location_watchlist_status: WatchlistListType | null
+}
+
+export interface ModelTelemetryResponse {
+  total_scored: number
+  adjudicated_total: number
+  confirmed_fraud: number
+  false_alarm: number
+  analyst_precision_pct: number | null
+  false_alarm_rate_pct: number | null
+  score_histogram: Array<{ range: string; total: number; flagged: number }>
+  by_model: Array<{
+    model_key: string
+    scored_count: number
+    flagged_count: number
+    avg_score: number
+  }>
+}

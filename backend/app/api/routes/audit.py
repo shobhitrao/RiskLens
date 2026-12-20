@@ -47,7 +47,9 @@ def list_audit_logs(
         count_stmt = count_stmt.where(AuditLog.resource_type == resource_type)
 
     total = int(db.scalar(count_stmt) or 0)
-    rows = db.scalars(stmt.order_by(desc(AuditLog.created_at)).offset((page - 1) * page_size).limit(page_size)).all()
+    rows = db.scalars(
+        stmt.order_by(desc(AuditLog.created_at), desc(AuditLog.id)).offset((page - 1) * page_size).limit(page_size)
+    ).all()
     return PaginatedAuditLogsResponse(
         items=[AuditLogResponse.model_validate(r) for r in rows],
         total=total,

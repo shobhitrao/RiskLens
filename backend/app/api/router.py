@@ -17,6 +17,7 @@ from app.api.routes import (
     stream,
     transactions,
     users,
+    watchlist,
 )
 
 api_router = APIRouter()
@@ -32,3 +33,4 @@ api_router.include_router(settings.router)
 api_router.include_router(users.router)
 api_router.include_router(audit.router)
 api_router.include_router(stream.router)
+api_router.include_router(watchlist.router)

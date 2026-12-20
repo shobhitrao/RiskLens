@@ -122,7 +122,7 @@ export function OverviewPage() {
               <Plus className="h-4 w-4" strokeWidth={1.5} /> {simulating ? 'Generating' : 'Simulate 10'}
             </Button>
             <Button size="sm" className="col-span-2 sm:col-span-1" onClick={() => navigate('/live')}>
-              <Play className="h-3 w-3 fill-current" /> Live monitor
+              <Play className="h-3.5 w-3.5" strokeWidth={1.5} /> Live monitor
             </Button>
           </div>
         }
@@ -144,7 +144,7 @@ export function OverviewPage() {
             </div>
           </div>
           <Button variant="ghost" size="sm" className="self-start sm:self-center shrink-0" onClick={() => navigate('/models')}>
-            Model metrics <ChevronRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+            Model metrics <ChevronRight className="h-3.5 w-3.5 group-hover:translate-x-0.5" strokeWidth={1.5} />
           </Button>
         </div>
       )}
@@ -261,7 +261,7 @@ export function OverviewPage() {
                 return (
                   <div
                     key={entry.level}
-                    className="rl-bar-grow h-full transition-[width] duration-300 ease-ui"
+                    className="rl-bar-grow h-full"
                     style={{ width: `${widthPct}%`, backgroundColor: RISK_BAR_COLORS[entry.level] }}
                     title={`${entry.name}: ${entry.count}`}
                   />
@@ -290,13 +290,15 @@ export function OverviewPage() {
               })}
             </div>
 
-            <div className="pt-2 border-t border-border text-xs text-muted-foreground flex items-center justify-between">
-              <span>Confirmed fraud</span>
-              <span className="font-mono tabular-nums text-foreground">{data.kpis.confirmed_fraud}</span>
-            </div>
-            <div className="text-xs text-muted-foreground flex items-center justify-between">
-              <span>Dismissed as false alarm</span>
-              <span className="font-mono tabular-nums text-foreground">{data.kpis.false_alarms}</span>
+            <div className="pt-3 border-t border-border space-y-2">
+              <div className="text-xs text-muted-foreground flex items-center justify-between">
+                <span>Confirmed fraud</span>
+                <span className="font-mono tabular-nums text-foreground">{data.kpis.confirmed_fraud}</span>
+              </div>
+              <div className="text-xs text-muted-foreground flex items-center justify-between">
+                <span>Dismissed as false alarm</span>
+                <span className="font-mono tabular-nums text-foreground">{data.kpis.false_alarms}</span>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -322,12 +324,12 @@ export function OverviewPage() {
                 </div>
                 <div className="h-1.5 w-full rounded-sm bg-secondary overflow-hidden relative">
                   <div
-                    className="rl-bar-grow h-full bg-muted-foreground/55 rounded-sm transition-[width] duration-300 ease-ui"
+                    className="rl-bar-grow h-full bg-muted-foreground/55 rounded-sm"
                     style={{ width: `${(row.count / maxRailCount) * 100}%` }}
                   />
                   {row.flagged > 0 && (
                     <div
-                      className="rl-bar-grow h-full bg-[#e5484d] rounded-sm absolute top-0 left-0 transition-[width] duration-300 ease-ui"
+                      className="rl-bar-grow h-full bg-[#e5484d] rounded-sm absolute top-0 left-0"
                       style={{ width: `${(row.flagged / maxRailCount) * 100}%` }}
                     />
                   )}
@@ -338,13 +340,13 @@ export function OverviewPage() {
         </Card>
 
         <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0">
+          <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
             <div>
               <CardTitle>Recent transactions</CardTitle>
               <CardDescription>Select a row to inspect rule hits and SHAP values</CardDescription>
             </div>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/transactions')}>
-              View all
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={() => navigate('/transactions')}>
+              View all <ChevronRight className="h-3.5 w-3.5 group-hover:translate-x-0.5" strokeWidth={1.5} />
             </Button>
           </CardHeader>
           <CardContent>

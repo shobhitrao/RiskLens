@@ -100,3 +100,108 @@ def test_dashboard_overview_and_pagination(client: TestClient, analyst_headers: 
     page = txns.json()
     assert page["page"] == 1
     assert all(item["risk_level"] == "high" for item in page["items"])
+
+
+def test_watchlist_scoring_and_rbac(
+    client: TestClient,
+    analyst_headers: dict[str, str],
+    admin_headers: dict[str, str],
+) -> None:
+    add_resp = client.post(
+        "/api/v1/watchlist",
+        headers=analyst_headers,
+        json={
+            "entity_type": "account",
+            "value": "C777888999",
+            "list_type": "block",
+            "reason": "Known mule destination",
+        },
+    )
+    assert add_resp.status_code == 201, add_resp.text
+    entry_id = add_resp.json()["id"]
+
+    # Normal low-amount payment to blocklisted account must still flag
+    txn_resp = client.post(
+        "/api/v1/transactions/analyze",
+        headers=analyst_headers,
+        json={
+            "type": "PAYMENT",
+            "amount": 1500,
+            "usual_amount": 2000,
+            "oldbalanceOrg": 50000,
+            "oldbalanceDest": 0,
+            "nameOrig": "C123000456",
+            "nameDest": "C777888999",
+            "hour_of_day": 14,
+            "location": "Delhi",
+            "usual_location": "Delhi",
+            "device_type": "recognized",
+            "txns_last_10m": 1,
+            "merchant_familiarity": "regular",
+        },
+    )
+    assert txn_resp.status_code == 201, txn_resp.text
+    txn = txn_resp.json()
+    assert txn["is_flagged"] is True
+    assert any(r["code"] == "watchlist_block_account" for r in txn["triggered_rules"])
+
+    # Analyst cannot delete watchlist entry; Admin can
+    assert client.delete(f"/api/v1/watchlist/{entry_id}", headers=analyst_headers).status_code == 403
+    assert client.delete(f"/api/v1/watchlist/{entry_id}", headers=admin_headers).status_code == 204
+
+
+def test_entity_profile_and_bulk_case_update_and_telemetry(
+    client: TestClient,
+    analyst_headers: dict[str, str],
+) -> None:
+    profile = client.get(
+        "/api/v1/transactions/entity-profile?origin=C123000456&destination=C777888999",
+        headers=analyst_headers,
+    )
+    assert profile.status_code == 200
+    body = profile.json()
+    assert body["origin"]["count"] >= 1
+    assert body["destination"]["count"] >= 1
+
+    alerts = client.get("/api/v1/alerts?page=1&page_size=5", headers=analyst_headers)
+    assert alerts.status_code == 200
+    case_ids = [item["id"] for item in alerts.json()["items"][:2]]
+    assert len(case_ids) >= 1
+
+    bulk = client.post(
+        "/api/v1/cases/bulk-update",
+        headers=analyst_headers,
+        json={"case_ids": case_ids, "status": "false_alarm", "resolution_summary": "Bulk test triage"},
+    )
+    assert bulk.status_code == 200
+    assert bulk.json()["updated_count"] == len(case_ids)
+
+    tel = client.get("/api/v1/models/telemetry", headers=analyst_headers)
+    assert tel.status_code == 200
+    t_json = tel.json()
+    assert len(t_json["score_histogram"]) == 10
+    assert t_json["adjudicated_total"] >= len(case_ids)
+
+
+def test_threshold_impact_simulator_is_read_only(
+    client: TestClient,
+    analyst_headers: dict[str, str],
+) -> None:
+    before = client.get("/api/v1/settings/risk", headers=analyst_headers).json()
+    sim = client.post(
+        "/api/v1/settings/simulate-impact",
+        headers=analyst_headers,
+        json={
+            "medium_risk_threshold": 20,
+            "high_risk_threshold": 55,
+            "ml_weight": 0.8,
+            "ml_threshold_override": None,
+            "auto_flag_on_ml_threshold": True,
+        },
+    )
+    assert sim.status_code == 200, sim.text
+    res = sim.json()
+    assert res["total_evaluated"] > 0
+    assert "projected_flagged" in res
+    after = client.get("/api/v1/settings/risk", headers=analyst_headers).json()
+    assert after["high_risk_threshold"] == before["high_risk_threshold"]

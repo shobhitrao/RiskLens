@@ -1,20 +1,37 @@
+import { Suspense, lazy, type ComponentType } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
 import { AppShell } from '@/components/layout/AppShell'
-import { LoginPage } from '@/pages/LoginPage'
-import { OverviewPage } from '@/pages/OverviewPage'
-import { LiveMonitorPage } from '@/pages/LiveMonitorPage'
-import { AnalyzePage } from '@/pages/AnalyzePage'
-import { AlertsPage } from '@/pages/AlertsPage'
-import { CasesPage } from '@/pages/CasesPage'
-import { TransactionsPage } from '@/pages/TransactionsPage'
-import { ExplainabilityPage } from '@/pages/ExplainabilityPage'
-import { ModelsPage } from '@/pages/ModelsPage'
-import { BatchPage } from '@/pages/BatchPage'
-import { ReportsPage } from '@/pages/ReportsPage'
-import { UsersPage } from '@/pages/UsersPage'
-import { AuditLogsPage } from '@/pages/AuditLogsPage'
-import { SettingsPage } from '@/pages/SettingsPage'
+
+function lazyNamed(
+  loader: () => Promise<Record<string, ComponentType>>,
+  exportName: string,
+) {
+  return lazy(() => loader().then((mod) => ({ default: mod[exportName] })))
+}
+
+const LoginPage = lazyNamed(() => import('@/pages/LoginPage'), 'LoginPage')
+const OverviewPage = lazyNamed(() => import('@/pages/OverviewPage'), 'OverviewPage')
+const LiveMonitorPage = lazyNamed(() => import('@/pages/LiveMonitorPage'), 'LiveMonitorPage')
+const AnalyzePage = lazyNamed(() => import('@/pages/AnalyzePage'), 'AnalyzePage')
+const AlertsPage = lazyNamed(() => import('@/pages/AlertsPage'), 'AlertsPage')
+const CasesPage = lazyNamed(() => import('@/pages/CasesPage'), 'CasesPage')
+const TransactionsPage = lazyNamed(() => import('@/pages/TransactionsPage'), 'TransactionsPage')
+const ExplainabilityPage = lazyNamed(() => import('@/pages/ExplainabilityPage'), 'ExplainabilityPage')
+const ModelsPage = lazyNamed(() => import('@/pages/ModelsPage'), 'ModelsPage')
+const BatchPage = lazyNamed(() => import('@/pages/BatchPage'), 'BatchPage')
+const ReportsPage = lazyNamed(() => import('@/pages/ReportsPage'), 'ReportsPage')
+const UsersPage = lazyNamed(() => import('@/pages/UsersPage'), 'UsersPage')
+const AuditLogsPage = lazyNamed(() => import('@/pages/AuditLogsPage'), 'AuditLogsPage')
+const SettingsPage = lazyNamed(() => import('@/pages/SettingsPage'), 'SettingsPage')
+
+function PageFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center text-sm text-muted-foreground">
+      Loading view…
+    </div>
+  )
+}
 
 function ProtectedLayout() {
   const { isAuthenticated, isLoading } = useAuth()
@@ -31,25 +48,27 @@ function ProtectedLayout() {
 
 export function App() {
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route element={<ProtectedLayout />}>
-        <Route path="/" element={<OverviewPage />} />
-        <Route path="/live" element={<LiveMonitorPage />} />
-        <Route path="/analyze" element={<AnalyzePage />} />
-        <Route path="/alerts" element={<AlertsPage />} />
-        <Route path="/cases" element={<CasesPage />} />
-        <Route path="/transactions" element={<TransactionsPage />} />
-        <Route path="/explainability" element={<ExplainabilityPage />} />
-        <Route path="/models" element={<ModelsPage />} />
-        <Route path="/batch" element={<BatchPage />} />
-        <Route path="/reports" element={<ReportsPage />} />
-        <Route path="/users" element={<UsersPage />} />
-        <Route path="/audit-logs" element={<AuditLogsPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-      </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <Suspense fallback={<PageFallback />}>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route element={<ProtectedLayout />}>
+          <Route path="/" element={<OverviewPage />} />
+          <Route path="/live" element={<LiveMonitorPage />} />
+          <Route path="/analyze" element={<AnalyzePage />} />
+          <Route path="/alerts" element={<AlertsPage />} />
+          <Route path="/cases" element={<CasesPage />} />
+          <Route path="/transactions" element={<TransactionsPage />} />
+          <Route path="/explainability" element={<ExplainabilityPage />} />
+          <Route path="/models" element={<ModelsPage />} />
+          <Route path="/batch" element={<BatchPage />} />
+          <Route path="/reports" element={<ReportsPage />} />
+          <Route path="/users" element={<UsersPage />} />
+          <Route path="/audit-logs" element={<AuditLogsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Suspense>
   )
 }
 export default App

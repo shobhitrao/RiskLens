@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight, Download, RotateCcw, Search, SlidersHorizontal } from 'lucide-react'
 import { apiFetch, downloadAuthenticatedCsv } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -16,8 +17,10 @@ import { formatCurrency, formatDateTime, formatPct } from '@/lib/utils'
 import type { Paginated, Transaction } from '@/types'
 
 export function TransactionsPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlSearch = searchParams.get('search') ?? ''
   const [data, setData] = useState<Paginated<Transaction> | null>(null)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(urlSearch)
   const [riskLevel, setRiskLevel] = useState('all')
   const [txType, setTxType] = useState('all')
   const [source, setSource] = useState('all')
@@ -31,6 +34,13 @@ export function TransactionsPage() {
   const activeFilterCount = [riskLevel !== 'all', txType !== 'all', source !== 'all', sortBy !== 'created_at'].filter(Boolean).length
   const hasAnyFilter = activeFilterCount > 0 || search.trim().length > 0
 
+  useEffect(() => {
+    if (urlSearch && urlSearch !== search) {
+      setSearch(urlSearch)
+      setPage(1)
+    }
+  }, [urlSearch])
+
   const resetFilters = () => {
     setSearch('')
     setRiskLevel('all')
@@ -38,6 +48,7 @@ export function TransactionsPage() {
     setSource('all')
     setSortBy('created_at')
     setPage(1)
+    if (urlSearch) setSearchParams({})
   }
 
   const load = useCallback(async () => {
@@ -89,7 +100,7 @@ export function TransactionsPage() {
         actions={
           <div className="flex items-center gap-2">
             {hasAnyFilter && (
-              <Button variant="ghost" size="sm" onClick={resetFilters}>
+              <Button variant="outline" size="sm" onClick={resetFilters}>
                 <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} /> Reset
               </Button>
             )}
@@ -106,7 +117,7 @@ export function TransactionsPage() {
         <div className="flex flex-col md:grid md:grid-cols-6 gap-2.5 sm:gap-3">
           <div className="flex items-center gap-2 md:col-span-2">
             <div className="relative flex-1">
-              <Search className="h-4 w-4 absolute left-3 top-3 sm:top-2.5 text-muted-foreground" strokeWidth={1.5} />
+              <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-muted-foreground" strokeWidth={1.5} />
               <Input
                 id="tx-search"
                 className="pl-9"

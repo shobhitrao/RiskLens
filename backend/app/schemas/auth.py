@@ -12,7 +12,7 @@ RoleType = Literal["admin", "analyst"]
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=1, max_length=256)
+    password: str = Field(min_length=1, max_length=72)
 
 
 class RefreshRequest(BaseModel):
@@ -46,7 +46,7 @@ class TokenPairResponse(BaseModel):
 class UserCreateRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=120)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=8, max_length=72)
     role: RoleType = "analyst"
     is_active: bool = True
 
@@ -55,4 +55,4 @@ class UserUpdateRequest(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     role: RoleType | None = None
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=8, max_length=128)
+    password: str | None = Field(default=None, min_length=8, max_length=72)

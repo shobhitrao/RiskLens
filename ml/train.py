@@ -103,10 +103,7 @@ def compute_global_shap_importance(
         shap_matrix = np.asarray(shap_vals[1], dtype=np.float64)
     else:
         arr = np.asarray(shap_vals, dtype=np.float64)
-        if arr.ndim == 3:
-            shap_matrix = arr[:, :, 1]
-        else:
-            shap_matrix = arr
+        shap_matrix = arr[:, :, 1] if arr.ndim == 3 else arr
 
     mean_abs = np.mean(np.abs(shap_matrix), axis=0)
     total = float(np.sum(mean_abs)) or 1.0

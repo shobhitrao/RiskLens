@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
   Legend,
   Line,
@@ -16,13 +18,14 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/form-controls'
-import { ErrorBanner, NoticeBanner, PageHeader } from '@/components/shared/StatusUI'
+import { ErrorBanner, KpiCard, NoticeBanner, PageHeader } from '@/components/shared/StatusUI'
 import { formatPct } from '@/lib/utils'
-import type { MLModelRecord } from '@/types'
+import type { MLModelRecord, ModelTelemetryResponse } from '@/types'
 
 export function ModelsPage() {
   const { isAdmin } = useAuth()
   const [models, setModels] = useState<MLModelRecord[]>([])
+  const [telemetry, setTelemetry] = useState<ModelTelemetryResponse | null>(null)
   const [selectedKey, setSelectedKey] = useState<string>('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -32,8 +35,12 @@ export function ModelsPage() {
   const load = useCallback(async () => {
     try {
       setError(null)
-      const list = await apiFetch<MLModelRecord[]>('/models')
+      const [list, tel] = await Promise.all([
+        apiFetch<MLModelRecord[]>('/models'),
+        apiFetch<ModelTelemetryResponse>('/models/telemetry').catch(() => null),
+      ])
       setModels(list)
+      setTelemetry(tel)
       if (!selectedKey && list.length > 0) {
         const active = list.find((m) => m.is_active) || list[0]
         setSelectedKey(active.model_key)
@@ -303,6 +310,83 @@ export function ModelsPage() {
             </Card>
           </div>
         </>
+      )}
+
+      {telemetry && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
+            <KpiCard label="Live scored txns" value={telemetry.total_scored.toLocaleString()} hint="Across all active models" />
+            <KpiCard
+              label="Adjudicated cases"
+              value={telemetry.adjudicated_total.toLocaleString()}
+              hint={`${telemetry.confirmed_fraud} fraud · ${telemetry.false_alarm} false alarm`}
+            />
+            <KpiCard
+              label="Analyst precision"
+              value={telemetry.analyst_precision_pct !== null ? `${telemetry.analyst_precision_pct.toFixed(1)}%` : '—'}
+              hint="Confirmed fraud / adjudicated"
+              tone="low"
+            />
+            <KpiCard
+              label="False alarm rate"
+              value={telemetry.false_alarm_rate_pct !== null ? `${telemetry.false_alarm_rate_pct.toFixed(1)}%` : '—'}
+              hint="Dismissed / adjudicated"
+              tone={telemetry.false_alarm_rate_pct !== null && telemetry.false_alarm_rate_pct > 35 ? 'high' : 'default'}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 items-start">
+            <Card className="xl:col-span-2">
+              <CardHeader>
+                <CardTitle>Score calibration histogram</CardTitle>
+                <CardDescription>Distribution of persisted risk scores (0–100) vs flagged volume</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={telemetry.score_histogram} margin={{ top: 6, right: 12, left: -12, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="2 4" stroke="hsl(var(--border))" vertical={false} />
+                      <XAxis dataKey="range" tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} />
+                      <YAxis allowDecimals={false} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
+                      <Tooltip cursor={{ fill: 'hsl(var(--secondary))' }} contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))' }} />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Bar dataKey="total" name="Total" fill="hsl(var(--muted-foreground))" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                      <Bar dataKey="flagged" name="Flagged" fill="#e5484d" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Live scoring by model</CardTitle>
+                <CardDescription>Observed score average and alert share</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {telemetry.by_model.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No transactions scored yet.</p>
+                ) : (
+                  <ul className="divide-y divide-border text-xs">
+                    {telemetry.by_model.map((m) => (
+                      <li key={m.model_key} className="py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-mono font-medium text-foreground truncate">{m.model_key}</div>
+                          <div className="text-muted-foreground font-mono tabular-nums">
+                            {m.scored_count.toLocaleString()} scored · {m.flagged_count.toLocaleString()} flagged
+                          </div>
+                        </div>
+                        <span className="font-mono tabular-nums text-foreground shrink-0">
+                          avg {m.avg_score.toFixed(1)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
       )}
     </div>
   )

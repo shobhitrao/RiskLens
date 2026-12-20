@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -16,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_client_ip, get_current_user
+from app.core.security import sanitize_csv_cell
 from app.models.batch_job import BatchJob
 from app.models.transaction import Transaction
 from app.models.user import User
@@ -23,7 +26,12 @@ from app.schemas.platform import BatchJobResponse
 from app.services.audit_service import record_audit
 from app.services.ml_service import ml_manager
 from app.services.rule_engine import load_enabled_rules
-from app.services.scoring import get_active_model, get_risk_settings, score_and_persist_transaction
+from app.services.scoring import (
+    get_active_model,
+    get_risk_settings,
+    load_active_watchlist,
+    score_and_persist_transaction,
+)
 
 router = APIRouter(prefix="/batch", tags=["Batch Prediction"])
 
@@ -31,16 +39,25 @@ REQUIRED_COLUMNS = {"type", "amount"}
 VALID_TYPES = {"PAYMENT", "TRANSFER", "CASH_OUT", "DEBIT", "CASH_IN"}
 
 
-def _clean_optional_float(val: Any) -> float | None:
+def _clean_optional_float(val: Any, *, field_name: str, row_num: int) -> float | None:
     if val is None or (isinstance(val, float) and pd.isna(val)) or str(val).strip() == "":
         return None
-    return float(val)
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Row {row_num} has invalid numeric value '{val}' for '{field_name}'") from exc
+    if pd.isna(parsed):
+        return None
+    return parsed
 
 
-def _clean_optional_int(val: Any) -> int | None:
+def _clean_optional_int(val: Any, *, field_name: str, row_num: int) -> int | None:
     if val is None or (isinstance(val, float) and pd.isna(val)) or str(val).strip() == "":
         return None
-    return int(float(val))
+    try:
+        return int(float(val))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Row {row_num} has invalid integer value '{val}' for '{field_name}'") from exc
 
 
 def _clean_optional_str(val: Any) -> str | None:
@@ -60,7 +77,7 @@ def list_batch_jobs(
 
 
 @router.get("/template", summary="Download a sample CSV template compatible with batch upload")
-def download_template() -> StreamingResponse:
+def download_template(_: User = Depends(get_current_user)) -> StreamingResponse:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
@@ -104,16 +121,26 @@ async def upload_batch_csv(
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .csv files are accepted")
 
-    raw_bytes = await file.read()
+    clean_filename = re.sub(r"[\x00-\x1f\x7f]", "", Path(file.filename).name)[:255] or "upload.csv"
+    max_bytes = 10 * 1024 * 1024
+    chunks: list[bytes] = []
+    total_read = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > max_bytes:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="CSV file exceeds 10 MB limit")
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
     if not raw_bytes:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded CSV file is empty")
-    if len(raw_bytes) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="CSV file exceeds 10 MB limit")
 
     try:
         df = pd.read_csv(io.BytesIO(raw_bytes))
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to parse CSV: {exc}") from exc
+    except (UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Failed to parse CSV file. Ensure valid UTF-8 CSV format.") from exc
 
     if df.empty:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="CSV contains header but no rows")
@@ -134,7 +161,7 @@ async def upload_batch_csv(
 
     job = BatchJob(
         job_ref=f"BATCH-{uuid.uuid4().hex[:8].upper()}",
-        filename=file.filename[:255],
+        filename=clean_filename,
         status="processing",
         total_rows=len(df),
         uploaded_by_id=current_user.id,
@@ -144,45 +171,59 @@ async def upload_batch_csv(
 
     records: list[dict[str, Any]] = []
     for idx, row in df.iterrows():
+        row_num = int(idx) + 1
         tx_type = str(row.get("type", "PAYMENT")).upper().strip()
         if tx_type not in VALID_TYPES:
             db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Row {int(idx) + 1} has unsupported transaction type '{tx_type}'. Allowed: {sorted(VALID_TYPES)}",
+                detail=f"Row {row_num} has unsupported transaction type '{tx_type}'. Allowed: {sorted(VALID_TYPES)}",
             )
-        amount = float(row.get("amount", 0.0))
-        if amount <= 0 or pd.isna(amount):
+        try:
+            amount = _clean_optional_float(row.get("amount"), field_name="amount", row_num=row_num)
+            if amount is None or amount <= 0:
+                raise ValueError(f"Row {row_num} has invalid amount '{row.get('amount')}'")
+            parsed_step = _clean_optional_int(row.get("step"), field_name="step", row_num=row_num)
+            old_org = _clean_optional_float(row.get("oldbalanceOrg"), field_name="oldbalanceOrg", row_num=row_num)
+            new_org = _clean_optional_float(row.get("newbalanceOrig"), field_name="newbalanceOrig", row_num=row_num)
+            old_dest = _clean_optional_float(row.get("oldbalanceDest"), field_name="oldbalanceDest", row_num=row_num)
+            new_dest = _clean_optional_float(row.get("newbalanceDest"), field_name="newbalanceDest", row_num=row_num)
+            usual_amt = _clean_optional_float(row.get("usual_amount"), field_name="usual_amount", row_num=row_num)
+            txns_10m = _clean_optional_int(row.get("txns_last_10m"), field_name="txns_last_10m", row_num=row_num)
+            actual_label = (
+                _clean_optional_int(row.get("isFraud"), field_name="isFraud", row_num=row_num)
+                if "isFraud" in df.columns
+                else None
+            )
+        except ValueError as exc:
             db.rollback()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Row {int(idx) + 1} has invalid amount '{row.get('amount')}'",
-            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
         rec: dict[str, Any] = {
-            "step": _clean_optional_int(row.get("step")) or 14,
+            "step": parsed_step if parsed_step is not None else 14,
             "type": tx_type,
             "amount": amount,
             "nameOrig": _clean_optional_str(row.get("nameOrig")) or f"C{100000000 + int(idx)}",
-            "oldbalanceOrg": _clean_optional_float(row.get("oldbalanceOrg")) or 0.0,
-            "newbalanceOrig": _clean_optional_float(row.get("newbalanceOrig")),
+            "oldbalanceOrg": old_org if old_org is not None else 0.0,
+            "newbalanceOrig": new_org,
             "nameDest": _clean_optional_str(row.get("nameDest")) or f"C{200000000 + int(idx)}",
-            "oldbalanceDest": _clean_optional_float(row.get("oldbalanceDest")) or 0.0,
-            "newbalanceDest": _clean_optional_float(row.get("newbalanceDest")),
-            "usual_amount": _clean_optional_float(row.get("usual_amount")),
+            "oldbalanceDest": old_dest if old_dest is not None else 0.0,
+            "newbalanceDest": new_dest,
+            "usual_amount": usual_amt,
             "location": _clean_optional_str(row.get("location")),
             "usual_location": _clean_optional_str(row.get("usual_location")),
             "device_type": _clean_optional_str(row.get("device_type")),
-            "txns_last_10m": _clean_optional_int(row.get("txns_last_10m")),
+            "txns_last_10m": txns_10m,
             "merchant_familiarity": _clean_optional_str(row.get("merchant_familiarity")),
             "merchant_name": _clean_optional_str(row.get("merchant_name")),
-            "actual_label": _clean_optional_int(row.get("isFraud")) if "isFraud" in df.columns else None,
+            "actual_label": actual_label,
         }
         records.append(rec)
 
     active_model = get_active_model(db)
     enabled_rules = load_enabled_rules(db)
     risk_settings = get_risk_settings(db)
+    active_watchlist = load_active_watchlist(db)
 
     ml_outputs = ml_manager.predict_batch(records, active_model, top_k=6)
 
@@ -202,6 +243,7 @@ async def upload_batch_csv(
             cached_rules=enabled_rules,
             cached_settings=risk_settings,
             cached_model=active_model,
+            cached_watchlist=active_watchlist,
         )
         score_sum += txn.combined_score
         if txn.is_flagged:
@@ -275,21 +317,21 @@ def export_batch_results(
         top_shap = (t.shap_explanation or [{}])[0].get("label", "") if t.shap_explanation else ""
         writer.writerow(
             [
-                t.txn_ref,
+                sanitize_csv_cell(t.txn_ref),
                 t.step,
-                t.tx_type,
+                sanitize_csv_cell(t.tx_type),
                 t.amount,
-                t.name_orig,
-                t.name_dest,
-                t.ml_model_key,
+                sanitize_csv_cell(t.name_orig),
+                sanitize_csv_cell(t.name_dest),
+                sanitize_csv_cell(t.ml_model_key),
                 t.ml_probability,
                 t.ml_score,
                 t.rule_score,
                 t.combined_score,
-                t.risk_level,
+                sanitize_csv_cell(t.risk_level),
                 t.is_flagged,
-                rules_str,
-                top_shap,
+                sanitize_csv_cell(rules_str),
+                sanitize_csv_cell(top_shap),
             ]
         )
 

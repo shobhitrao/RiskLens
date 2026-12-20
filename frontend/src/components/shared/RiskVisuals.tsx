@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import {
   Bar,
   BarChart,
@@ -120,6 +121,40 @@ export function ShapBarChart({
   )
 }
 
+function useTweenedNumber(target: number, durationMs = 320): number {
+  const [display, setDisplay] = useState(target)
+  const prevRef = useRef(target)
+
+  useEffect(() => {
+    const startVal = prevRef.current
+    prevRef.current = target
+    if (
+      startVal === target ||
+      typeof window === 'undefined' ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      setDisplay(target)
+      return
+    }
+    let frame = 0
+    const startTime = performance.now()
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - startTime) / durationMs)
+      const eased = 1 - Math.pow(1 - t, 3)
+      setDisplay(startVal + (target - startVal) * eased)
+      if (t < 1) {
+        frame = window.requestAnimationFrame(tick)
+      } else {
+        setDisplay(target)
+      }
+    }
+    frame = window.requestAnimationFrame(tick)
+    return () => window.cancelAnimationFrame(frame)
+  }, [target, durationMs])
+
+  return display
+}
+
 export function ScoreGauge({
   score,
   level,
@@ -131,6 +166,9 @@ export function ScoreGauge({
   mlScore: number
   ruleScore: number
 }) {
+  const shownScore = useTweenedNumber(score)
+  const shownMl = useTweenedNumber(mlScore)
+  const shownRule = useTweenedNumber(ruleScore)
   const pct = Math.max(0, Math.min(100, score))
   const barColor =
     level === 'high' ? 'bg-red-500' : level === 'medium' ? 'bg-amber-500' : 'bg-emerald-500'
@@ -147,7 +185,7 @@ export function ScoreGauge({
         <div>
           <div className="text-xs text-muted-foreground">Hybrid risk score</div>
           <div className={cn('text-3xl font-medium font-mono tabular-nums mt-0.5', textColor)}>
-            {score.toFixed(1)}
+            {shownScore.toFixed(1)}
             <span className="text-sm font-normal text-muted-foreground"> / 100</span>
           </div>
         </div>
@@ -158,19 +196,19 @@ export function ScoreGauge({
 
       <div className="h-1.5 w-full overflow-hidden rounded-sm bg-secondary">
         <div
-          className={cn('rl-bar-grow h-full rounded-sm transition-[width] duration-300 ease-ui', barColor)}
-          style={{ width: `${pct}%` }}
+          className={cn('h-full w-full origin-left rounded-sm transition-transform duration-300 ease-ui', barColor)}
+          style={{ transform: `scaleX(${pct / 100})` }}
         />
       </div>
 
       <div className="grid grid-cols-2 gap-3 text-xs">
         <div className="rounded-md border border-border bg-card px-3 py-2 flex flex-col justify-between">
           <div className="text-muted-foreground">ML model</div>
-          <div className="font-mono font-medium tabular-nums mt-0.5 text-foreground">{mlScore.toFixed(1)} / 100</div>
+          <div className="font-mono font-medium tabular-nums mt-0.5 text-foreground">{shownMl.toFixed(1)} / 100</div>
         </div>
         <div className="rounded-md border border-border bg-card px-3 py-2 flex flex-col justify-between">
           <div className="text-muted-foreground">Rule engine</div>
-          <div className="font-mono font-medium tabular-nums mt-0.5 text-foreground">{ruleScore.toFixed(1)} / 100</div>
+          <div className="font-mono font-medium tabular-nums mt-0.5 text-foreground">{shownRule.toFixed(1)} / 100</div>
         </div>
       </div>
     </div>

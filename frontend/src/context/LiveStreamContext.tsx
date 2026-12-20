@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { apiFetch, buildWsUrl, tokenStorage } from '@/lib/api'
+import { apiFetch, buildWsUrl, tokenStorage, tryRefreshToken } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
 import type { StreamStatus, Transaction } from '@/types'
 
@@ -53,6 +53,7 @@ export function LiveStreamProvider({ children }: { children: React.ReactNode }) 
   const timerRef = useRef<number | null>(null)
   const pingTimerRef = useRef<number | null>(null)
   const unmountedRef = useRef(false)
+  const wsRefreshTriedRef = useRef(false)
 
   useEffect(() => {
     unmountedRef.current = false
@@ -68,11 +69,13 @@ export function LiveStreamProvider({ children }: { children: React.ReactNode }) 
       if (!token) return
 
       setConnectionStatus(retryRef.current > 0 ? 'reconnecting' : 'connecting')
-      const ws = new WebSocket(buildWsUrl(token))
+      const ws = new WebSocket(buildWsUrl())
       wsRef.current = ws
 
       ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'auth', token }))
         retryRef.current = 0
+        wsRefreshTriedRef.current = false
         setConnectionStatus('connected')
         pingTimerRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -114,8 +117,25 @@ export function LiveStreamProvider({ children }: { children: React.ReactNode }) 
           pingTimerRef.current = null
         }
         wsRef.current = null
-        if (unmountedRef.current || event.code === 4401 || event.code === 4403) {
+        if (unmountedRef.current || event.code === 4403) {
           setConnectionStatus('disconnected')
+          return
+        }
+        if (event.code === 4401) {
+          if (wsRefreshTriedRef.current) {
+            setConnectionStatus('disconnected')
+            return
+          }
+          wsRefreshTriedRef.current = true
+          setConnectionStatus('reconnecting')
+          void tryRefreshToken().then((fresh) => {
+            if (!unmountedRef.current && fresh) {
+              retryRef.current = 0
+              connect()
+            } else {
+              setConnectionStatus('disconnected')
+            }
+          })
           return
         }
         setConnectionStatus('reconnecting')

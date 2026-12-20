@@ -70,3 +70,38 @@ def test_rbac_blocks_analyst_from_admin_endpoints(
 
     assert client.get("/api/v1/users", headers=admin_headers).status_code == 200
     assert client.get("/api/v1/audit-logs", headers=admin_headers).status_code == 200
+
+
+def test_admin_password_reset_revokes_active_refresh_tokens(
+    client: TestClient,
+    admin_headers: dict[str, str],
+) -> None:
+    create = client.post(
+        "/api/v1/users",
+        headers=admin_headers,
+        json={
+            "email": "temp.revoke@risklens.io",
+            "full_name": "Temp Analyst",
+            "password": "TempPassword!123",
+            "role": "analyst",
+        },
+    )
+    assert create.status_code == 201, create.text
+    user_id = create.json()["id"]
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "temp.revoke@risklens.io", "password": "TempPassword!123"},
+    )
+    assert login.status_code == 200
+    refresh_token = login.json()["refresh_token"]
+
+    reset = client.patch(
+        f"/api/v1/users/{user_id}",
+        headers=admin_headers,
+        json={"password": "NewPassword!456"},
+    )
+    assert reset.status_code == 200
+
+    refresh_after_reset = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
+    assert refresh_after_reset.status_code == 401

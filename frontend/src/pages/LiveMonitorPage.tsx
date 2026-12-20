@@ -53,52 +53,56 @@ export function LiveMonitorPage() {
         title="Live monitor"
         subtitle="WebSocket stream delivering scored simulated transactions and alerts"
         actions={
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {/* Grouped transport control deck */}
             <div
               role="group"
               aria-label="Live stream controls"
-              className="rl-shadow-control inline-flex items-center gap-1 rounded-xl border border-border bg-secondary/70 p-1"
+              className="rl-shadow-control inline-flex items-center gap-1 rounded-xl border border-border bg-secondary/75 p-1"
             >
               <button
                 type="button"
-                disabled={busy || streamStatus.state === 'running'}
+                aria-busy={busy}
+                disabled={streamStatus.state === 'running'}
                 onClick={() =>
+                  !busy &&
                   runAction(() =>
                     startStream({ interval_seconds: intervalSec, fraud_rate: fraudRatePct / 100 }),
                   )
                 }
                 className={
                   streamStatus.state === 'running'
-                    ? 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 text-xs font-medium text-emerald-700 dark:text-emerald-400 cursor-default select-none'
-                    : 'inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium rl-btn-surface rl-btn-primary transition-[transform,box-shadow,background-color] duration-150 ease-ui hover:-translate-y-[0.5px] active:scale-[0.97] cursor-pointer disabled:pointer-events-none'
+                    ? 'inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/12 px-3 text-xs font-medium text-emerald-700 dark:text-emerald-400 cursor-default select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                    : 'inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-medium rl-btn-surface rl-btn-primary transition-[transform,box-shadow,background-color] duration-150 ease-ui hover:-translate-y-[0.5px] active:scale-[0.97] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none'
                 }
               >
                 {streamStatus.state === 'running' ? (
-                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 ) : (
-                  <Play className="h-3 w-3 fill-current" />
+                  <Play className="h-3.5 w-3.5" strokeWidth={1.5} />
                 )}
                 {streamStatus.state === 'running' ? 'Running' : streamStatus.state === 'paused' ? 'Resume' : 'Start'}
               </button>
 
               <button
                 type="button"
-                disabled={busy || streamStatus.state !== 'running'}
-                onClick={() => runAction(pauseStream)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium text-foreground transition-[color,background-color,box-shadow,transform] duration-150 ease-ui cursor-pointer select-none hover:bg-card hover:shadow-[0_1px_3px_rgba(0,0,0,0.12)] active:scale-[0.97] disabled:pointer-events-none disabled:text-muted-foreground/50 disabled:cursor-not-allowed"
+                aria-busy={busy}
+                disabled={streamStatus.state !== 'running'}
+                onClick={() => !busy && runAction(pauseStream)}
+                className="inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-medium text-foreground transition-[color,background-color,box-shadow,transform] duration-150 ease-ui cursor-pointer select-none hover:bg-card hover:text-foreground active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:text-muted-foreground/45 disabled:cursor-not-allowed"
               >
-                <Pause className="h-3 w-3 fill-current" />
+                <Pause className="h-3.5 w-3.5" strokeWidth={1.5} />
                 Pause
               </button>
 
               <button
                 type="button"
-                disabled={busy || streamStatus.state === 'stopped'}
-                onClick={() => runAction(stopStream)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium text-red-600 dark:text-red-400 transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-ui cursor-pointer select-none hover:bg-red-600 hover:text-white hover:shadow-[0_1px_4px_rgba(185,28,28,0.28)] active:scale-[0.97] disabled:pointer-events-none disabled:text-muted-foreground/50 disabled:cursor-not-allowed"
+                aria-busy={busy}
+                disabled={streamStatus.state === 'stopped'}
+                onClick={() => !busy && runAction(stopStream)}
+                className="inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-medium text-red-600 dark:text-red-400 transition-[color,background-color,box-shadow,transform] duration-150 ease-ui cursor-pointer select-none hover:bg-red-500/12 hover:text-red-700 dark:hover:text-red-300 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:text-muted-foreground/45 disabled:cursor-not-allowed"
               >
-                <Square className="h-2.5 w-2.5 fill-current" />
+                <Square className="h-3.5 w-3.5" strokeWidth={1.5} />
                 Stop
               </button>
             </div>
@@ -109,7 +113,7 @@ export function LiveMonitorPage() {
               disabled={busy}
               onClick={() => runAction(() => simulateBatch(5, fraudRatePct / 100))}
             >
-              <Zap className="h-3.5 w-3.5 fill-current text-amber-500" /> Burst 5
+              <Zap className="h-3.5 w-3.5" strokeWidth={1.5} /> Burst 5
             </Button>
           </div>
         }
@@ -131,7 +135,7 @@ export function LiveMonitorPage() {
         />
         <KpiCard label="Events emitted" value={streamStatus.emitted_count} hint={`Buffer: ${liveTransactions.length} rows`} />
         <KpiCard label="Alerts fired" value={streamStatus.flagged_count} tone="high" hint="Routed to fraud alerts" />
-        <Card className="p-4 sm:p-5 space-y-2.5">
+        <Card className="p-4 sm:p-5 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">Simulator parameters</span>
             {streamStatus.state === 'running' && (

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 from datetime import UTC, datetime
@@ -189,10 +190,8 @@ class LiveStreamController:
             self._task = None
         if task is not None and not task.done():
             task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await task
-            except asyncio.CancelledError:
-                pass
         await ws_manager.broadcast({"event": "stream_status", "payload": self.status_dict()})
         return self.status_dict()
 

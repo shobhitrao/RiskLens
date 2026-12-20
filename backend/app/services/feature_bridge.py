@@ -15,8 +15,6 @@ if str(REPO_ROOT) not in sys.path:
 from ml.features import (
     FEATURE_COLUMNS,
     FEATURE_LABELS,
-    HIGH_RISK_TYPES,
-    PAYSIM_TYPES,
     build_feature_frame,
     build_single_feature_row,
     compute_candidate_balances,
@@ -30,8 +28,6 @@ def prepare_inference_features(record: dict[str, Any]) -> pd.DataFrame:
 __all__ = [
     "FEATURE_COLUMNS",
     "FEATURE_LABELS",
-    "HIGH_RISK_TYPES",
-    "PAYSIM_TYPES",
     "build_feature_frame",
     "compute_candidate_balances",
     "prepare_inference_features",

@@ -5,10 +5,19 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+_WEAK_JWT_SECRETS = {
+    "",
+    "replace-with-a-long-random-secret-key-min-32-chars",
+    "risklens-local-dev-secret-change-in-production-32bytes",
+    "risklens-dev-secret-change-in-production-min-32",
+    "changeme",
+    "secret",
+}
+_ALLOWED_JWT_ALGORITHMS = {"HS256", "HS384", "HS512"}
 
 
 class Settings(BaseSettings):
@@ -44,6 +53,29 @@ class Settings(BaseSettings):
     live_stream_interval_seconds: float = 2.0
     live_stream_default_fraud_rate: float = 0.14
     max_batch_upload_rows: int = 5000
+
+    trust_proxy_headers: bool = False
+    rate_limit_enabled: bool = True
+    login_rate_limit_per_minute: int = 15
+    refresh_rate_limit_per_minute: int = 30
+
+    @model_validator(mode="after")
+    def validate_security_settings(self) -> Settings:
+        if self.jwt_algorithm not in _ALLOWED_JWT_ALGORITHMS:
+            raise ValueError(f"Unsupported JWT algorithm: {self.jwt_algorithm}")
+        if self.app_env.lower() == "production":
+            if self.jwt_secret_key in _WEAK_JWT_SECRETS or len(self.jwt_secret_key) < 32:
+                raise ValueError(
+                    "JWT_SECRET_KEY must be a strong random secret (>= 32 chars) in production"
+                )
+            if self.seed_demo_data and (
+                self.seed_admin_password == "ChangeMeAdmin!123"
+                or self.seed_analyst_password == "ChangeMeAnalyst!123"
+            ):
+                raise ValueError(
+                    "Default seeded demo passwords cannot be used when APP_ENV=production"
+                )
+        return self
 
     @field_validator("database_url")
     @classmethod

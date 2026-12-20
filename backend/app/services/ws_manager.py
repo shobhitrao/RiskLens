@@ -14,8 +14,17 @@ class WebSocketManager:
     def __init__(self) -> None:
         self._connections: dict[WebSocket, dict[str, Any]] = {}
 
-    async def connect(self, websocket: WebSocket, *, user_id: int, email: str, role: str) -> None:
-        await websocket.accept()
+    async def connect(
+        self,
+        websocket: WebSocket,
+        *,
+        user_id: int,
+        email: str,
+        role: str,
+        already_accepted: bool = False,
+    ) -> None:
+        if not already_accepted:
+            await websocket.accept()
         self._connections[websocket] = {"user_id": user_id, "email": email, "role": role}
         logger.info("WebSocket connected: %s (%s) | active=%d", email, role, len(self._connections))
 

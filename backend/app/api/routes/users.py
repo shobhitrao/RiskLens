@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_client_ip, require_roles
 from app.core.security import hash_password
-from app.models.user import User
+from app.models.user import RefreshToken, User
 from app.schemas.auth import UserCreateRequest, UserResponse, UserUpdateRequest
 from app.services.audit_service import record_audit
 
@@ -90,6 +92,14 @@ def update_user(
     if payload.password is not None:
         user.password_hash = hash_password(payload.password)
         changes["password_reset"] = True
+
+    if payload.is_active is False or payload.password is not None:
+        now = datetime.now(UTC)
+        db.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
 
     record_audit(
         db,

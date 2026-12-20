@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
+
 import jwt
-from fastapi import APIRouter, Depends, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal, get_db
@@ -18,6 +22,7 @@ from app.services.simulator import generate_synthetic_transaction, live_controll
 from app.services.ws_manager import ws_manager
 
 router = APIRouter(tags=["Live Streaming"])
+logger = logging.getLogger(__name__)
 
 
 @router.get("/stream/status", summary="Get live transaction simulator state")
@@ -142,11 +147,21 @@ async def simulate_batch(
 
 
 @router.websocket("/ws/live")
-async def websocket_live(
-    websocket: WebSocket,
-    token: str | None = Query(default=None),
-) -> None:
-    """Authenticated WebSocket stream delivering real-time transactions and fraud alerts."""
+async def websocket_live(websocket: WebSocket) -> None:
+    """Authenticated WebSocket stream using first-message JWT auth (avoids token leakage in URLs)."""
+    await websocket.accept()
+
+    token: str | None = None
+    try:
+        raw_auth = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
+        auth_msg = json.loads(raw_auth)
+        if isinstance(auth_msg, dict) and auth_msg.get("type") == "auth":
+            raw_tok = auth_msg.get("token")
+            if isinstance(raw_tok, str) and raw_tok.strip():
+                token = raw_tok.strip()
+    except (TimeoutError, json.JSONDecodeError, WebSocketDisconnect):
+        token = None
+
     if not token:
         await websocket.close(code=4401, reason="Missing access token")
         return
@@ -172,16 +187,23 @@ async def websocket_live(
     finally:
         db.close()
 
-    await ws_manager.connect(websocket, user_id=user_id, email=user_email, role=user_role)
-    await websocket.send_json({"event": "connected", "payload": {"user": user_email, "role": user_role}})
-    await websocket.send_json({"event": "stream_status", "payload": live_controller.status_dict()})
-
+    await ws_manager.connect(
+        websocket,
+        user_id=user_id,
+        email=user_email,
+        role=user_role,
+        already_accepted=True,
+    )
     try:
+        await websocket.send_json({"event": "connected", "payload": {"user": user_email, "role": user_role}})
+        await websocket.send_json({"event": "stream_status", "payload": live_controller.status_dict()})
         while True:
             msg = await websocket.receive_text()
             if msg == "ping":
                 await websocket.send_json({"event": "pong"})
     except WebSocketDisconnect:
-        ws_manager.disconnect(websocket)
-    except Exception:
+        logger.debug("WebSocket closed by client: %s", user_email)
+    except Exception as exc:
+        logger.warning("WebSocket loop error for %s: %s", user_email, exc)
+    finally:
         ws_manager.disconnect(websocket)

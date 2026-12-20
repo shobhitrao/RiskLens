@@ -24,6 +24,13 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     localStorage.setItem(STORAGE_KEY, theme)
   }, [theme])
 
+  useEffect(() => {
+    ;['/brand/risklens-logo-light.png?v=3', '/brand/risklens-logo-dark.png?v=3'].forEach((src) => {
+      const img = new Image()
+      img.src = src
+    })
+  }, [])
+
   const value: ThemeContextValue = {
     theme,
     toggleTheme: () => setThemeState((t) => (t === 'dark' ? 'light' : 'dark')),

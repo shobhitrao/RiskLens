@@ -1,13 +1,14 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
-import { ExternalLink, X } from 'lucide-react'
+import { Ban, Download, ExternalLink, ShieldCheck, X } from 'lucide-react'
+import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { CaseStatusBadge, RiskBadge, SourceBadge } from '@/components/shared/StatusUI'
 import { ScoreGauge, ShapBarChart } from '@/components/shared/RiskVisuals'
 import { formatCurrency, formatDateTime, formatPct } from '@/lib/utils'
-import type { Transaction } from '@/types'
+import type { EntityAccountProfile, EntityProfileResponse, Transaction, WatchlistEntityType, WatchlistListType } from '@/types'
 
 export function TransactionDrawer({
   transaction,
@@ -17,9 +18,33 @@ export function TransactionDrawer({
   onClose: () => void
 }) {
   const navigate = useNavigate()
+  const [entityProfile, setEntityProfile] = useState<EntityProfileResponse | null>(null)
+  const [watchNotice, setWatchNotice] = useState<string | null>(null)
+  const [watchBusy, setWatchBusy] = useState(false)
+
+  const loadEntityProfile = useCallback(async (txn: Transaction) => {
+    try {
+      const params = new URLSearchParams({
+        origin: txn.name_orig,
+        destination: txn.name_dest,
+      })
+      if (txn.merchant_name) params.set('merchant', txn.merchant_name)
+      if (txn.location) params.set('location', txn.location)
+      const data = await apiFetch<EntityProfileResponse>(`/transactions/entity-profile?${params.toString()}`)
+      setEntityProfile(data)
+    } catch {
+      setEntityProfile(null)
+    }
+  }, [])
 
   useEffect(() => {
-    if (!transaction) return
+    if (!transaction) {
+      setEntityProfile(null)
+      setWatchNotice(null)
+      return
+    }
+    setWatchNotice(null)
+    void loadEntityProfile(transaction)
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const onKeyDown = (e: KeyboardEvent) => {
@@ -30,15 +55,55 @@ export function TransactionDrawer({
       document.body.style.overflow = prevOverflow
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [transaction, onClose])
+  }, [transaction, onClose, loadEntityProfile])
 
   if (!transaction) return null
+
+  const quickWatchlist = async (entityType: WatchlistEntityType, value: string, listType: WatchlistListType) => {
+    setWatchBusy(true)
+    setWatchNotice(null)
+    try {
+      await apiFetch('/watchlist', {
+        method: 'POST',
+        body: JSON.stringify({
+          entity_type: entityType,
+          value,
+          list_type: listType,
+          reason: `Added from ${transaction.txn_ref} inspection`,
+        }),
+      })
+      setWatchNotice(`${listType === 'block' ? 'Blocklisted' : 'Allowlisted'} ${entityType} ${value} for subsequent scoring.`)
+      await loadEntityProfile(transaction)
+    } catch (err) {
+      setWatchNotice(err instanceof Error ? err.message : 'Watchlist update failed')
+    } finally {
+      setWatchBusy(false)
+    }
+  }
+
+  const exportDossierJson = () => {
+    const payload = {
+      exported_at: new Date().toISOString(),
+      transaction,
+      entity_intelligence: entityProfile,
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `risklens_${transaction.txn_ref}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex justify-end bg-black/50 rl-backdrop-in">
       <div className="absolute inset-0" onClick={onClose} />
       <aside
         role="dialog"
+        aria-modal="true"
         aria-label={`Transaction ${transaction.txn_ref} details`}
         className="rl-drawer-in rl-shadow-drawer relative z-10 flex h-full w-full max-w-xl flex-col border-l border-border bg-card"
       >
@@ -54,9 +119,14 @@ export function TransactionDrawer({
               {formatDateTime(transaction.created_at)}
             </p>
           </div>
-          <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close transaction drawer">
-            <X className="h-4 w-4" strokeWidth={1.5} />
-          </Button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button variant="outline" size="sm" onClick={exportDossierJson}>
+              <Download className="h-3.5 w-3.5" strokeWidth={1.5} /> JSON
+            </Button>
+            <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close transaction drawer">
+              <X className="h-4 w-4" strokeWidth={1.5} />
+            </Button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 sm:space-y-6">
@@ -164,10 +234,83 @@ export function TransactionDrawer({
               <DetailRow label="Familiarity" value={transaction.merchant_familiarity ?? 'Not provided'} />
             </dl>
           </section>
+
+          {entityProfile && (
+            <section className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-medium text-muted-foreground">
+                  Entity intelligence & watchlist actions
+                </h3>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={watchBusy}
+                    onClick={() => void quickWatchlist('account', transaction.name_dest, 'block')}
+                  >
+                    <Ban className="h-3.5 w-3.5" strokeWidth={1.5} /> Block destination
+                  </Button>
+                  {transaction.merchant_name && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={watchBusy}
+                      onClick={() => void quickWatchlist('merchant', transaction.merchant_name as string, 'trust')}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} /> Trust merchant
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {watchNotice && (
+                <div className="rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-foreground">
+                  {watchNotice}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                {entityProfile.origin && <EntityMiniCard role="Origin account" profile={entityProfile.origin} />}
+                {entityProfile.destination && <EntityMiniCard role="Destination account" profile={entityProfile.destination} />}
+              </div>
+            </section>
+          )}
         </div>
       </aside>
     </div>,
     document.body,
+  )
+}
+
+function EntityMiniCard({ role, profile }: { role: string; profile: EntityAccountProfile }) {
+  return (
+    <div className="rounded-lg border border-border bg-background p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-muted-foreground">{role}</span>
+        {profile.watchlist_status && (
+          <Badge variant={profile.watchlist_status === 'block' ? 'high' : 'low'}>
+            {profile.watchlist_status === 'block' ? 'Blocklisted' : 'Trusted'}
+          </Badge>
+        )}
+      </div>
+      <div className="font-mono font-medium text-foreground truncate">{profile.identifier}</div>
+      <div className="grid grid-cols-2 gap-2 font-mono tabular-nums text-[11px]">
+        <div>
+          <span className="text-muted-foreground">Txns:</span> {profile.count} ({profile.flagged_count} flagged)
+        </div>
+        <div>
+          <span className="text-muted-foreground">Avg score:</span> {profile.avg_score.toFixed(1)}
+        </div>
+        <div className="col-span-2">
+          <span className="text-muted-foreground">Exposure:</span> {formatCurrency(profile.total_amount)}
+          {profile.confirmed_fraud_count > 0 && (
+            <span className="ml-2 text-red-600 dark:text-red-400">· {profile.confirmed_fraud_count} confirmed fraud</span>
+          )}
+        </div>
+      </div>
+    </div>
   )
 }
 

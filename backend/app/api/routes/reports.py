@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import csv
 import io
-from collections import Counter
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
 from app.core.deps import get_client_ip, get_current_user, require_roles
+from app.core.security import sanitize_csv_cell
 from app.models.audit import AuditLog
 from app.models.case import FraudCase
 from app.models.transaction import Transaction
@@ -27,24 +27,33 @@ def report_summary(
     _: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    txns = db.scalars(select(Transaction).order_by(desc(Transaction.created_at)).limit(2000)).all()
-    cases = db.scalars(select(FraudCase)).all()
+    total = int(db.scalar(select(func.count(Transaction.id))) or 0)
+    flagged = int(db.scalar(select(func.count(Transaction.id)).where(Transaction.is_flagged.is_(True))) or 0)
+    total_volume = round(float(db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0.0))) or 0.0), 2)
+    flagged_volume = round(
+        float(
+            db.scalar(
+                select(func.coalesce(func.sum(Transaction.amount), 0.0)).where(Transaction.is_flagged.is_(True))
+            )
+            or 0.0
+        ),
+        2,
+    )
 
-    by_source: Counter[str] = Counter()
-    by_risk: Counter[str] = Counter()
-    by_type: Counter[str] = Counter()
-    volume_by_risk: dict[str, float] = {"low": 0.0, "medium": 0.0, "high": 0.0}
-    for t in txns:
-        by_source[t.source] += 1
-        by_risk[t.risk_level] += 1
-        by_type[t.tx_type] += 1
-        volume_by_risk[t.risk_level] = round(volume_by_risk.get(t.risk_level, 0.0) + t.amount, 2)
+    source_rows = db.execute(select(Transaction.source, func.count(Transaction.id)).group_by(Transaction.source)).all()
+    risk_rows = db.execute(
+        select(Transaction.risk_level, func.count(Transaction.id), func.coalesce(func.sum(Transaction.amount), 0.0)).group_by(
+            Transaction.risk_level
+        )
+    ).all()
+    type_rows = db.execute(
+        select(Transaction.tx_type, func.count(Transaction.id))
+        .group_by(Transaction.tx_type)
+        .order_by(desc(func.count(Transaction.id)))
+    ).all()
+    case_rows = db.execute(select(FraudCase.status, func.count(FraudCase.id)).group_by(FraudCase.status)).all()
 
-    case_status: Counter[str] = Counter(c.status for c in cases)
-    total = len(txns)
-    flagged = sum(1 for t in txns if t.is_flagged)
-    total_volume = round(sum(t.amount for t in txns), 2)
-    flagged_volume = round(sum(t.amount for t in txns if t.is_flagged), 2)
+    risk_map = {lvl: (int(cnt), round(float(vol or 0.0), 2)) for lvl, cnt, vol in risk_rows}
 
     return {
         "total_transactions": total,
@@ -52,10 +61,13 @@ def report_summary(
         "flagged_rate": round((flagged / total * 100.0) if total else 0.0, 2),
         "total_volume": total_volume,
         "flagged_volume": flagged_volume,
-        "by_source": [{"source": k, "count": v} for k, v in by_source.items()],
-        "by_risk": [{"risk_level": k, "count": by_risk[k], "volume": volume_by_risk.get(k, 0.0)} for k in ("low", "medium", "high")],
-        "by_type": [{"type": k, "count": v} for k, v in by_type.most_common()],
-        "case_status": [{"status": k, "count": v} for k, v in case_status.items()],
+        "by_source": [{"source": src, "count": int(cnt)} for src, cnt in source_rows],
+        "by_risk": [
+            {"risk_level": k, "count": risk_map.get(k, (0, 0.0))[0], "volume": risk_map.get(k, (0, 0.0))[1]}
+            for k in ("low", "medium", "high")
+        ],
+        "by_type": [{"type": tx_type, "count": int(cnt)} for tx_type, cnt in type_rows],
+        "case_status": [{"status": st, "count": int(cnt)} for st, cnt in case_rows],
     }
 
 
@@ -109,22 +121,22 @@ def export_transactions_csv(
     for t in rows:
         writer.writerow(
             [
-                t.txn_ref,
+                sanitize_csv_cell(t.txn_ref),
                 t.created_at.isoformat() if t.created_at else "",
-                t.source,
+                sanitize_csv_cell(t.source),
                 t.is_simulated,
-                t.tx_type,
+                sanitize_csv_cell(t.tx_type),
                 t.amount,
-                t.currency,
-                t.location or "",
-                t.device_type or "",
-                t.ml_model_key,
+                sanitize_csv_cell(t.currency),
+                sanitize_csv_cell(t.location or ""),
+                sanitize_csv_cell(t.device_type or ""),
+                sanitize_csv_cell(t.ml_model_key),
                 t.ml_probability,
                 t.rule_score,
                 t.combined_score,
-                t.risk_level,
+                sanitize_csv_cell(t.risk_level),
                 t.is_flagged,
-                "; ".join(r.get("name", "") for r in (t.triggered_rules or [])),
+                sanitize_csv_cell("; ".join(r.get("name", "") for r in (t.triggered_rules or []))),
             ]
         )
     buf.seek(0)
@@ -181,16 +193,16 @@ def export_cases_csv(
     for c in rows:
         writer.writerow(
             [
-                c.case_ref,
-                c.transaction.txn_ref,
-                c.status,
-                c.priority,
-                c.assigned_to.full_name if c.assigned_to else "",
+                sanitize_csv_cell(c.case_ref),
+                sanitize_csv_cell(c.transaction.txn_ref),
+                sanitize_csv_cell(c.status),
+                sanitize_csv_cell(c.priority),
+                sanitize_csv_cell(c.assigned_to.full_name if c.assigned_to else ""),
                 c.transaction.amount,
                 c.transaction.combined_score,
-                c.transaction.risk_level,
+                sanitize_csv_cell(c.transaction.risk_level),
                 c.transaction.is_simulated,
-                c.resolution_summary or "",
+                sanitize_csv_cell(c.resolution_summary or ""),
                 c.created_at.isoformat() if c.created_at else "",
                 c.resolved_at.isoformat() if c.resolved_at else "",
             ]
@@ -223,7 +235,19 @@ def export_audit_csv(
     writer = csv.writer(buf)
     writer.writerow(["id", "created_at", "actor_email", "actor_role", "action", "resource_type", "resource_id", "ip_address", "details"])
     for a in rows:
-        writer.writerow([a.id, a.created_at.isoformat() if a.created_at else "", a.actor_email, a.actor_role, a.action, a.resource_type, a.resource_id or "", a.ip_address or "", str(a.details)])
+        writer.writerow(
+            [
+                a.id,
+                a.created_at.isoformat() if a.created_at else "",
+                sanitize_csv_cell(a.actor_email),
+                sanitize_csv_cell(a.actor_role),
+                sanitize_csv_cell(a.action),
+                sanitize_csv_cell(a.resource_type),
+                sanitize_csv_cell(a.resource_id or ""),
+                sanitize_csv_cell(a.ip_address or ""),
+                sanitize_csv_cell(str(a.details)),
+            ]
+        )
     buf.seek(0)
     return StreamingResponse(
         iter([buf.getvalue()]),

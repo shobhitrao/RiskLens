@@ -41,6 +41,11 @@ COPY backend /app/backend
 # Bake trained ML & SHAP artifacts into the image (gitignored *.joblib)
 RUN python -m ml.train
 
+RUN adduser --disabled-password --gecos "" appuser && \
+    chown -R appuser:appuser /app
+
+USER appuser
+
 WORKDIR /app/backend
 
 EXPOSE 8000

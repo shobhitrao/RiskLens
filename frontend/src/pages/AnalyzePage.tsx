@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ExternalLink, ScanSearch } from 'lucide-react'
+import { ExternalLink, RotateCcw, ScanSearch } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -61,6 +61,7 @@ const SUSPICIOUS_PRESET: FormState = {
 
 export function AnalyzePage() {
   const navigate = useNavigate()
+  const resultRef = useRef<HTMLDivElement | null>(null)
   const [form, setForm] = useState<FormState>(NORMAL_PRESET)
   const [result, setResult] = useState<Transaction | null>(null)
   const [loading, setLoading] = useState(false)
@@ -100,6 +101,11 @@ export function AnalyzePage() {
         body: JSON.stringify(payload),
       })
       setResult(scored)
+      if (window.innerWidth < 1280) {
+        window.setTimeout(() => {
+          resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        }, 60)
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to score transaction')
     } finally {
@@ -114,11 +120,11 @@ export function AnalyzePage() {
         subtitle="Score a payment against the active ML model, rules engine, and SHAP explainer"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <div className="rl-shadow-control inline-flex items-center gap-1 rounded-xl border border-border bg-secondary/70 p-1">
+            <div className="rl-shadow-control inline-flex items-center gap-1 rounded-xl border border-border bg-secondary/75 p-1">
               <button
                 type="button"
                 onClick={() => setForm(NORMAL_PRESET)}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-[color,background-color,box-shadow,transform] duration-150 ease-ui cursor-pointer active:scale-[0.97] ${
+                className={`inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-[color,background-color,box-shadow,transform] duration-150 ease-ui cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] ${
                   isNormal
                     ? 'rl-btn-surface rl-btn-outline'
                     : 'text-muted-foreground hover:text-foreground hover:bg-card/60'
@@ -130,7 +136,7 @@ export function AnalyzePage() {
               <button
                 type="button"
                 onClick={() => setForm(SUSPICIOUS_PRESET)}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-[color,background-color,box-shadow,transform] duration-150 ease-ui cursor-pointer active:scale-[0.97] ${
+                className={`inline-flex h-8 sm:h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-[color,background-color,box-shadow,transform] duration-150 ease-ui cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] ${
                   isSuspicious
                     ? 'rl-btn-surface rl-btn-outline'
                     : 'text-muted-foreground hover:text-foreground hover:bg-card/60'
@@ -141,8 +147,8 @@ export function AnalyzePage() {
               </button>
             </div>
             {!isNormal && !isSuspicious && (
-              <Button type="button" variant="ghost" size="sm" onClick={() => setForm(NORMAL_PRESET)}>
-                Reset
+              <Button type="button" variant="outline" size="sm" onClick={() => setForm(NORMAL_PRESET)}>
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} /> Reset
               </Button>
             )}
           </div>
@@ -256,7 +262,7 @@ export function AnalyzePage() {
           </CardContent>
         </Card>
 
-        <div className="xl:col-span-3 space-y-4">
+        <div ref={resultRef} className="xl:col-span-3 space-y-4">
           {!result ? (
             <Card className="p-10 text-center space-y-2">
               <ScanSearch className="h-5 w-5 mx-auto text-muted-foreground" strokeWidth={1.5} />

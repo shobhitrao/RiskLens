@@ -15,22 +15,6 @@ CaseStatus = Literal["open", "investigating", "escalated", "confirmed_fraud", "f
 CasePriority = Literal["low", "medium", "high", "critical"]
 
 
-class TriggeredRuleItem(BaseModel):
-    code: str
-    name: str
-    points: int
-    reason: str
-    category: str
-
-
-class ShapContributionItem(BaseModel):
-    feature: str
-    label: str
-    value: float
-    impact: float
-    direction: Literal["increases_risk", "decreases_risk"]
-
-
 class TransactionAnalyzeRequest(BaseModel):
     step: int = Field(default=14, ge=0, le=100_000)
     hour_of_day: int | None = Field(default=None, ge=0, le=23)
@@ -157,3 +141,9 @@ class CaseUpdateRequest(BaseModel):
 
 class CaseNoteCreateRequest(BaseModel):
     body: str = Field(min_length=2, max_length=2000)
+
+
+class BulkCaseUpdateRequest(BaseModel):
+    case_ids: list[int] = Field(min_length=1, max_length=100)
+    status: CaseStatus
+    resolution_summary: str | None = Field(default=None, max_length=2000)

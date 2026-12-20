@@ -55,7 +55,6 @@ export function KpiCard({
   label: string
   value: string | number
   hint?: string
-  icon?: React.ComponentType<{ className?: string }>
   tone?: 'default' | 'low' | 'medium' | 'high' | 'primary'
 }) {
   const toneClass =
@@ -68,7 +67,7 @@ export function KpiCard({
           : 'text-foreground'
 
   return (
-    <Card className={cn('rl-shadow-card-hover p-3.5 sm:p-5 flex flex-col justify-between gap-1.5 sm:gap-2 hover:border-foreground/20 hover:-translate-y-[1px]')}>
+    <Card className={cn('rl-shadow-card-hover p-4 sm:p-5 flex flex-col justify-between gap-1.5 sm:gap-2 hover:border-foreground/20 hover:-translate-y-[1px]')}>
       <span className="text-[11px] sm:text-xs font-medium text-muted-foreground">{label}</span>
       <div className={cn('text-xl sm:text-[28px] leading-7 sm:leading-8 font-medium font-mono tabular-nums', toneClass)}>
         {value}

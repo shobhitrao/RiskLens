@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { KeyRound, UserPlus } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
@@ -16,6 +16,17 @@ export function UsersPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
+
+  const showToast = useCallback((msg: string) => {
+    setSuccess(msg)
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setSuccess(null), 2600)
+  }, [])
+
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current)
+  }, [])
 
   const [email, setEmail] = useState('')
   const [fullName, setFullName] = useState('')
@@ -60,7 +71,7 @@ export function UsersPage() {
       setFullName('')
       setPassword('')
       setRole('analyst')
-      setSuccess('User created and recorded in audit log.')
+      showToast('User created and recorded in audit log.')
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create user')
@@ -71,12 +82,14 @@ export function UsersPage() {
 
   const updateUser = async (id: number, body: Record<string, unknown>, feedback = 'User account updated.') => {
     setError(null)
-    setSuccess(null)
+    const prevUsers = users
+    setUsers((prev) => prev.map((u) => (u.id === id ? ({ ...u, ...body } as User) : u)))
     try {
-      await apiFetch<User>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) })
-      setSuccess(feedback)
-      await load()
+      const updated = await apiFetch<User>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) })
+      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)))
+      showToast(feedback)
     } catch (err) {
+      setUsers(prevUsers)
       setError(err instanceof Error ? err.message : 'Failed to update user')
     }
   }
@@ -112,7 +125,16 @@ export function UsersPage() {
       />
 
       {error && <ErrorBanner message={error} onRetry={load} />}
-      {success && <NoticeBanner variant="success" title="Saved" description={success} />}
+      {success && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rl-toast-in rl-shadow-drawer fixed bottom-5 right-5 z-50 flex items-center gap-2.5 rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs text-foreground"
+        >
+          <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+          <span>{success}</span>
+        </div>
+      )}
 
       <Card>
         <CardHeader>

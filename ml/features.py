@@ -20,7 +20,6 @@ import pandas as pd
 
 PAYSIM_TYPES = ("PAYMENT", "TRANSFER", "CASH_OUT", "DEBIT", "CASH_IN")
 HIGH_RISK_TYPES = frozenset({"TRANSFER", "CASH_OUT"})
-PAYSIM_TYPE_INDEX = {tx_type: idx for idx, tx_type in enumerate(PAYSIM_TYPES)}
 
 PAYSIM_REQUIRED_COLUMNS = (
     "step",
@@ -123,7 +122,7 @@ def build_feature_frame(df: pd.DataFrame) -> pd.DataFrame:
 
     Safely drops `isFlaggedFraud`, `isFraud`, `nameOrig`, and raw `nameDest`.
     """
-    missing = [col for col in ("step", "type", "amount", "oldbalanceOrg", "oldbalanceDest") if col not in df.columns]
+    missing = [col for col in PAYSIM_REQUIRED_COLUMNS if col not in df.columns]
     if missing:
         raise ValueError(f"Missing required PaySim feature columns: {missing}")
 

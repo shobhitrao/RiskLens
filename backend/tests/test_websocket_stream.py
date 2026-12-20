@@ -8,12 +8,14 @@ from starlette.websockets import WebSocketDisconnect
 
 
 def test_websocket_rejects_missing_or_invalid_token(client: TestClient) -> None:
-    with pytest.raises(WebSocketDisconnect) as exc_info, client.websocket_connect("/ws/live"):
-        pass
+    with pytest.raises(WebSocketDisconnect) as exc_info, client.websocket_connect("/ws/live") as ws:
+        ws.send_json({"type": "auth", "token": ""})
+        ws.receive_json()
     assert exc_info.value.code == 4401
 
-    with pytest.raises(WebSocketDisconnect) as exc_info2, client.websocket_connect("/ws/live?token=invalid.jwt.token"):
-        pass
+    with pytest.raises(WebSocketDisconnect) as exc_info2, client.websocket_connect("/ws/live") as ws2:
+        ws2.send_json({"type": "auth", "token": "invalid.jwt.token"})
+        ws2.receive_json()
     assert exc_info2.value.code == 4401
 
 
@@ -23,7 +25,8 @@ def test_websocket_authenticated_connect_and_stream_status(
     analyst_headers: dict[str, str],
 ) -> None:
     token = analyst_tokens["access_token"]
-    with client.websocket_connect(f"/ws/live?token={token}") as ws:
+    with client.websocket_connect("/ws/live") as ws:
+        ws.send_json({"type": "auth", "token": token})
         connected = ws.receive_json()
         assert connected["event"] == "connected"
         assert connected["payload"]["role"] == "analyst"

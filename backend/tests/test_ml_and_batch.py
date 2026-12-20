@@ -63,10 +63,34 @@ def test_batch_csv_rejects_missing_columns(client: TestClient, analyst_headers: 
     assert upload.status_code == 400
 
 
+def test_batch_csv_rejects_malformed_numbers_and_preserves_step_zero(
+    client: TestClient,
+    analyst_headers: dict[str, str],
+) -> None:
+    bad_num_csv = "step,type,amount\n14,PAYMENT,not_a_number\n"
+    bad_resp = client.post(
+        "/api/v1/batch/upload",
+        headers=analyst_headers,
+        files={"file": ("bad_num.csv", io.BytesIO(bad_num_csv.encode("utf-8")), "text/csv")},
+    )
+    assert bad_resp.status_code == 400
+    assert "amount" in bad_resp.json()["detail"].lower()
+
+    step_zero_csv = "step,type,amount,oldbalanceOrg\n0,PAYMENT,1200,5000\n"
+    ok_resp = client.post(
+        "/api/v1/batch/upload",
+        headers=analyst_headers,
+        files={"file": ("step0.csv", io.BytesIO(step_zero_csv.encode("utf-8")), "text/csv")},
+    )
+    assert ok_resp.status_code == 201, ok_resp.text
+
+
 def test_reports_csv_export(client: TestClient, analyst_headers: dict[str, str]) -> None:
+    overview = client.get("/api/v1/dashboard/overview", headers=analyst_headers)
+    assert overview.status_code == 200
     summary = client.get("/api/v1/reports/summary", headers=analyst_headers)
     assert summary.status_code == 200
-    assert summary.json()["total_transactions"] > 0
+    assert summary.json()["total_transactions"] == overview.json()["kpis"]["total_transactions"]
 
     csv_resp = client.get("/api/v1/reports/export/transactions.csv", headers=analyst_headers)
     assert csv_resp.status_code == 200

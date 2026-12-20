@@ -9,15 +9,18 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import get_client_ip, get_current_user, require_roles
 from app.models.rule import FraudRule
+from app.models.settings import RiskSettings
+from app.models.transaction import Transaction
 from app.models.user import User
 from app.schemas.platform import (
     FraudRuleResponse,
     FraudRuleUpdateRequest,
     RiskSettingsResponse,
     RiskSettingsUpdateRequest,
+    ThresholdImpactRequest,
 )
 from app.services.audit_service import record_audit
-from app.services.scoring import get_risk_settings
+from app.services.scoring import compute_hybrid_outcome, get_active_model, get_risk_settings
 
 router = APIRouter(prefix="/settings", tags=["Settings & Rules"])
 
@@ -81,6 +84,103 @@ def update_risk_settings(
     db.commit()
     db.refresh(settings)
     return RiskSettingsResponse.model_validate(settings)
+
+
+@router.post("/simulate-impact", summary="Backtest threshold and ML weight changes without mutating settings")
+def simulate_threshold_impact(
+    payload: ThresholdImpactRequest,
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    if payload.medium_risk_threshold >= payload.high_risk_threshold:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="medium_risk_threshold must be strictly less than high_risk_threshold",
+        )
+
+    active_model = get_active_model(db)
+    optimal_thr = float(active_model.optimal_threshold) if active_model else 0.5
+    projected_settings = RiskSettings(
+        id=1,
+        medium_risk_threshold=payload.medium_risk_threshold,
+        high_risk_threshold=payload.high_risk_threshold,
+        ml_weight=payload.ml_weight,
+        ml_threshold_override=payload.ml_threshold_override,
+        auto_flag_on_ml_threshold=payload.auto_flag_on_ml_threshold,
+    )
+
+    rows = db.execute(
+        select(
+            Transaction.ml_score,
+            Transaction.ml_probability,
+            Transaction.rule_score,
+            Transaction.ml_model_key,
+            Transaction.risk_level,
+            Transaction.is_flagged,
+            Transaction.actual_label,
+        )
+    ).all()
+
+    cur_dist = {"low": 0, "medium": 0, "high": 0}
+    proj_dist = {"low": 0, "medium": 0, "high": 0}
+    cur_flagged = 0
+    proj_flagged = 0
+
+    cur_tp = cur_fp = cur_fn = 0
+    proj_tp = proj_fp = proj_fn = 0
+    labeled_count = 0
+
+    for ml_score, ml_prob, rule_score, model_key, cur_level, cur_flag, actual_label in rows:
+        cur_dist[cur_level] = cur_dist.get(cur_level, 0) + 1
+        if cur_flag:
+            cur_flagged += 1
+
+        has_model = model_key != "unavailable"
+        _, proj_level, proj_flag, _, _ = compute_hybrid_outcome(
+            ml_score=float(ml_score),
+            ml_probability=float(ml_prob),
+            rule_score=float(rule_score),
+            optimal_threshold=optimal_thr,
+            risk_settings=projected_settings,
+            has_active_model=has_model,
+        )
+        proj_dist[proj_level] = proj_dist.get(proj_level, 0) + 1
+        if proj_flag:
+            proj_flagged += 1
+
+        if actual_label is not None:
+            labeled_count += 1
+            is_fraud = int(actual_label) == 1
+            if cur_flag and is_fraud:
+                cur_tp += 1
+            elif cur_flag and not is_fraud:
+                cur_fp += 1
+            elif not cur_flag and is_fraud:
+                cur_fn += 1
+
+            if proj_flag and is_fraud:
+                proj_tp += 1
+            elif proj_flag and not is_fraud:
+                proj_fp += 1
+            elif not proj_flag and is_fraud:
+                proj_fn += 1
+
+    def _safe_rate(num: int, den: int) -> float | None:
+        return round((num / den) * 100.0, 1) if den > 0 else None
+
+    return {
+        "total_evaluated": len(rows),
+        "current_flagged": cur_flagged,
+        "projected_flagged": proj_flagged,
+        "delta_flagged": proj_flagged - cur_flagged,
+        "current_distribution": cur_dist,
+        "projected_distribution": proj_dist,
+        "labeled_count": labeled_count,
+        "current_precision_pct": _safe_rate(cur_tp, cur_tp + cur_fp),
+        "projected_precision_pct": _safe_rate(proj_tp, proj_tp + proj_fp),
+        "current_recall_pct": _safe_rate(cur_tp, cur_tp + cur_fn),
+        "projected_recall_pct": _safe_rate(proj_tp, proj_tp + proj_fn),
+    }
 
 
 @router.get("/rules", response_model=list[FraudRuleResponse], summary="List configurable fraud detection rules")

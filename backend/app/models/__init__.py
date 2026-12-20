@@ -8,6 +8,7 @@ from app.models.rule import FraudRule
 from app.models.settings import RiskSettings
 from app.models.transaction import Transaction
 from app.models.user import RefreshToken, User
+from app.models.watchlist import WatchlistEntry
 
 __all__ = [
     "AuditLog",
@@ -20,4 +21,5 @@ __all__ = [
     "RiskSettings",
     "Transaction",
     "User",
+    "WatchlistEntry",
 ]

@@ -10,8 +10,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
 from app.core.deps import get_client_ip, get_current_user
+from app.models.case import FraudCase
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.models.watchlist import WatchlistEntry
 from app.schemas.transactions import (
     PaginatedTransactionsResponse,
     TransactionAnalyzeRequest,
@@ -79,7 +81,13 @@ def list_transactions(
     col = sort_col_map.get(sort_by, Transaction.created_at)
     order_expr = asc(col) if sort_dir.lower() == "asc" else desc(col)
 
-    rows = db.scalars(stmt.order_by(order_expr).offset((page - 1) * page_size).limit(page_size)).unique().all()
+    rows = (
+        db.scalars(
+            stmt.order_by(order_expr, desc(Transaction.id)).offset((page - 1) * page_size).limit(page_size)
+        )
+        .unique()
+        .all()
+    )
     total_pages = max(1, math.ceil(total / page_size))
 
     return PaginatedTransactionsResponse(
@@ -89,6 +97,114 @@ def list_transactions(
         page_size=page_size,
         total_pages=total_pages,
     )
+
+
+def _summarize_account(db: Session, column, identifier: str) -> dict:
+    clean = identifier.strip()
+    txns = (
+        db.scalars(
+            select(Transaction)
+            .options(joinedload(Transaction.fraud_case))
+            .where(column == clean)
+            .order_by(desc(Transaction.created_at), desc(Transaction.id))
+            .limit(50)
+        )
+        .unique()
+        .all()
+    )
+    total_count = int(db.scalar(select(func.count(Transaction.id)).where(column == clean)) or 0)
+    flagged_count = int(
+        db.scalar(select(func.count(Transaction.id)).where(column == clean, Transaction.is_flagged.is_(True))) or 0
+    )
+    total_amount = round(
+        float(db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0.0)).where(column == clean)) or 0.0), 2
+    )
+    avg_score = round(
+        float(db.scalar(select(func.coalesce(func.avg(Transaction.combined_score), 0.0)).where(column == clean)) or 0.0),
+        1,
+    )
+    confirmed_fraud = int(
+        db.scalar(
+            select(func.count(FraudCase.id))
+            .join(FraudCase.transaction)
+            .where(column == clean, FraudCase.status == "confirmed_fraud")
+        )
+        or 0
+    )
+    watch = db.scalar(
+        select(WatchlistEntry).where(
+            WatchlistEntry.entity_type == "account",
+            WatchlistEntry.match_value == clean.lower(),
+            WatchlistEntry.is_active.is_(True),
+        )
+    )
+    locations = sorted({t.location for t in txns if t.location})[:8]
+    devices = sorted({t.device_type for t in txns if t.device_type})[:4]
+    return {
+        "identifier": clean,
+        "count": total_count,
+        "flagged_count": flagged_count,
+        "confirmed_fraud_count": confirmed_fraud,
+        "total_amount": total_amount,
+        "avg_score": avg_score,
+        "locations": locations,
+        "devices": devices,
+        "watchlist_status": watch.list_type if watch else None,
+        "recent": [
+            {
+                "id": t.id,
+                "txn_ref": t.txn_ref,
+                "tx_type": t.tx_type,
+                "amount": t.amount,
+                "combined_score": t.combined_score,
+                "risk_level": t.risk_level,
+                "is_flagged": t.is_flagged,
+                "created_at": t.created_at.isoformat() if t.created_at else None,
+            }
+            for t in txns[:5]
+        ],
+    }
+
+
+@router.get("/entity-profile", summary="Get entity transaction history and watchlist state for origin/destination accounts")
+def get_entity_profile(
+    origin: str | None = Query(default=None),
+    destination: str | None = Query(default=None),
+    merchant: str | None = Query(default=None),
+    location: str | None = Query(default=None),
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    merchant_watch = (
+        db.scalar(
+            select(WatchlistEntry).where(
+                WatchlistEntry.entity_type == "merchant",
+                WatchlistEntry.match_value == merchant.strip().lower(),
+                WatchlistEntry.is_active.is_(True),
+            )
+        )
+        if merchant and merchant.strip()
+        else None
+    )
+    location_watch = (
+        db.scalar(
+            select(WatchlistEntry).where(
+                WatchlistEntry.entity_type == "location",
+                WatchlistEntry.match_value == location.strip().lower(),
+                WatchlistEntry.is_active.is_(True),
+            )
+        )
+        if location and location.strip()
+        else None
+    )
+    return {
+        "origin": _summarize_account(db, Transaction.name_orig, origin) if origin and origin.strip() else None,
+        "destination": _summarize_account(db, Transaction.name_dest, destination)
+        if destination and destination.strip()
+        else None,
+        "merchant_watchlist_status": merchant_watch.list_type if merchant_watch else None,
+        "location_watchlist_status": location_watch.list_type if location_watch else None,
+    }
 
 
 @router.get("/{txn_id}", response_model=TransactionResponse, summary="Get single transaction with full SHAP & rule breakdown")

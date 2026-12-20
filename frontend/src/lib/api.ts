@@ -3,13 +3,13 @@ import type { TokenPairResponse } from '@/types'
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') || '/api/v1'
 
-export function buildWsUrl(token: string): string {
+export function buildWsUrl(): string {
   const configured = import.meta.env.VITE_WS_URL
   if (configured) {
-    return `${configured}?token=${encodeURIComponent(token)}`
+    return configured
   }
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}/ws/live?token=${encodeURIComponent(token)}`
+  return `${proto}//${window.location.host}/ws/live`
 }
 
 const ACCESS_KEY = 'risklens_access_token'
@@ -41,7 +41,7 @@ export class ApiError extends Error {
 
 let refreshInFlight: Promise<string | null> | null = null
 
-async function tryRefreshToken(): Promise<string | null> {
+export async function tryRefreshToken(): Promise<string | null> {
   if (refreshInFlight) return refreshInFlight
   const refreshToken = tokenStorage.getRefresh()
   if (!refreshToken) return null
@@ -122,12 +122,24 @@ export async function apiFetch<T>(
   return (await resp.json()) as T
 }
 
-export async function downloadAuthenticatedCsv(path: string, filename: string): Promise<void> {
+export async function downloadAuthenticatedCsv(
+  path: string,
+  filename: string,
+  retry = true,
+): Promise<void> {
   const token = tokenStorage.getAccess()
   const headers = new Headers()
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
   const resp = await fetch(`${API_BASE_URL}${path}`, { headers })
+  if (resp.status === 401 && retry) {
+    const newAccess = await tryRefreshToken()
+    if (newAccess) {
+      return downloadAuthenticatedCsv(path, filename, false)
+    }
+    tokenStorage.clear()
+    onAuthExpired?.()
+  }
   if (!resp.ok) {
     throw new ApiError(resp.status, `Export failed (${resp.status})`)
   }
@@ -139,5 +151,5 @@ export async function downloadAuthenticatedCsv(path: string, filename: string): 
   document.body.appendChild(a)
   a.click()
   a.remove()
-  URL.revokeObjectURL(url)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

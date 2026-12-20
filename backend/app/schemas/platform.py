@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -126,3 +126,41 @@ class StreamControlRequest(BaseModel):
 class SimulateBatchRequest(BaseModel):
     count: int = Field(default=10, ge=1, le=50)
     fraud_rate: float = Field(default=0.22, ge=0.0, le=0.9)
+
+
+WatchlistEntityType = Literal["account", "merchant", "location"]
+WatchlistListType = Literal["block", "trust"]
+
+
+class WatchlistCreateRequest(BaseModel):
+    entity_type: WatchlistEntityType
+    value: str = Field(min_length=2, max_length=160)
+    list_type: WatchlistListType = "block"
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class WatchlistUpdateRequest(BaseModel):
+    list_type: WatchlistListType | None = None
+    is_active: bool | None = None
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class WatchlistEntryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    entity_type: WatchlistEntityType
+    match_value: str
+    display_value: str
+    list_type: WatchlistListType
+    reason: str | None = None
+    is_active: bool
+    created_at: datetime
+
+
+class ThresholdImpactRequest(BaseModel):
+    medium_risk_threshold: float = Field(ge=5, le=90)
+    high_risk_threshold: float = Field(ge=15, le=99)
+    ml_weight: float = Field(ge=0.0, le=1.0)
+    ml_threshold_override: float | None = Field(default=None, ge=0.05, le=0.95)
+    auto_flag_on_ml_threshold: bool = True

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, ExternalLink, Search, ShieldAlert, XCircle } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, ExternalLink, RotateCcw, Search, ShieldAlert, XCircle } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -26,6 +26,7 @@ export function AlertsPage() {
   const [riskFilter, setRiskFilter] = useState('all')
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<FraudCase | null>(null)
+  const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [loading, setLoading] = useState(true)
   const [acting, setActing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -84,20 +85,94 @@ export function AlertsPage() {
     }
   }
 
+  const toggleSelectId = (caseId: number) => {
+    setSelectedIds((prev) => (prev.includes(caseId) ? prev.filter((id) => id !== caseId) : [...prev, caseId]))
+  }
+
+  const bulkDecide = async (status: 'confirmed_fraud' | 'false_alarm' | 'investigating') => {
+    if (selectedIds.length === 0) return
+    setActing(true)
+    setError(null)
+    setFeedback(null)
+    try {
+      const res = await apiFetch<{ updated_count: number; status: string }>('/cases/bulk-update', {
+        method: 'POST',
+        body: JSON.stringify({
+          case_ids: selectedIds,
+          status,
+          resolution_summary:
+            status === 'confirmed_fraud'
+              ? 'Bulk confirmed fraud via Fraud Alerts review queue.'
+              : status === 'false_alarm'
+                ? 'Bulk dismissed as false alarm via Fraud Alerts review queue.'
+                : 'Bulk marked under investigation.',
+        }),
+      })
+      const label = status === 'confirmed_fraud' ? 'Confirmed fraud' : status === 'false_alarm' ? 'False alarm' : 'Investigating'
+      setFeedback(`Updated ${res.updated_count} selected alert${res.updated_count === 1 ? '' : 's'} to ${label}.`)
+      setSelectedIds([])
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk update failed')
+    } finally {
+      setActing(false)
+    }
+  }
+
+  const hasFilters = Boolean(search.trim() || statusFilter !== 'all' || riskFilter !== 'all')
+  const resetFilters = () => {
+    setSearch('')
+    setStatusFilter('all')
+    setRiskFilter('all')
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Fraud alerts"
         subtitle="Review queue for flagged transactions and analyst dispositions"
+        actions={
+          hasFilters ? (
+            <Button variant="outline" size="sm" onClick={resetFilters}>
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} /> Reset
+            </Button>
+          ) : undefined
+        }
       />
 
       {error && <ErrorBanner message={error} onRetry={load} />}
       {feedback && <NoticeBanner variant="success" title="Disposition saved" description={feedback} />}
 
+      {selectedIds.length > 0 && (
+        <div className="rl-fade-in rl-shadow-card flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-xs">
+          <div className="flex items-center gap-3">
+            <span className="font-mono font-medium text-foreground">{selectedIds.length} selected</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="text-muted-foreground hover:text-foreground underline underline-offset-4 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="destructive" disabled={acting} onClick={() => void bulkDecide('confirmed_fraud')}>
+              <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} /> Confirm fraud
+            </Button>
+            <Button size="sm" variant="success" disabled={acting} onClick={() => void bulkDecide('false_alarm')}>
+              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.5} /> Mark false alarm
+            </Button>
+            <Button size="sm" variant="outline" disabled={acting} onClick={() => void bulkDecide('investigating')}>
+              Investigating
+            </Button>
+          </div>
+        </div>
+      )}
+
       <Card className="p-4">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <div className="relative md:col-span-2">
-            <Search className="h-4 w-4 absolute left-3 top-2.5 text-muted-foreground" strokeWidth={1.5} />
+            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none text-muted-foreground" strokeWidth={1.5} />
             <Input
               id="alerts-search"
               className="pl-9"
@@ -132,37 +207,71 @@ export function AlertsPage() {
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-5 gap-4 items-start">
           <div className={`${selected ? 'hidden xl:block' : 'block'} xl:col-span-2 space-y-2 xl:max-h-[680px] xl:overflow-y-auto xl:pr-1`}>
-            {data.items.map((alert) => (
+            <div className="flex items-center justify-between px-1 pb-1 text-xs text-muted-foreground">
+              <span className="font-mono tabular-nums">{data.items.length} alerts in queue</span>
               <button
-                key={alert.id}
                 type="button"
-                onClick={() => {
-                  setSelected(alert)
-                  window.scrollTo({ top: 0, behavior: 'smooth' })
-                }}
-                className={`rl-shadow-card rl-shadow-card-hover w-full text-left rounded-xl border p-4 transition-[background-color,border-color,box-shadow,transform] duration-150 ease-ui active:scale-[0.99] cursor-pointer ${
-                  selected?.id === alert.id
-                    ? 'border-foreground/30 bg-secondary'
-                    : 'border-border bg-card hover:bg-secondary/50 hover:border-foreground/20'
-                }`}
+                onClick={() =>
+                  setSelectedIds(
+                    selectedIds.length === data.items.length ? [] : data.items.map((item) => item.id),
+                  )
+                }
+                className="hover:text-foreground underline underline-offset-4 cursor-pointer"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-xs font-medium text-foreground">
-                    {alert.transaction.txn_ref} · {formatCurrency(alert.transaction.amount)}
-                  </span>
-                  <RiskBadge level={alert.transaction.risk_level} score={alert.transaction.combined_score} />
-                </div>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <CaseStatusBadge status={alert.status} />
-                  <SourceBadge source={alert.transaction.source} isSimulated={alert.transaction.is_simulated} />
-                  <span className="text-[11px] font-mono text-muted-foreground">{alert.transaction.tx_type}</span>
-                </div>
-                <div className="mt-2 text-xs text-muted-foreground flex items-center justify-between">
-                  <span>{alert.transaction.location ?? '—'}</span>
-                  <span className="font-mono">{formatDateTime(alert.created_at)}</span>
-                </div>
+                {selectedIds.length === data.items.length ? 'Unselect all' : 'Select all'}
               </button>
-            ))}
+            </div>
+            {data.items.map((alert) => {
+              const isChecked = selectedIds.includes(alert.id)
+              return (
+                <div
+                  key={alert.id}
+                  className={`rl-shadow-card rl-shadow-card-hover w-full rounded-xl border p-4 transition-[background-color,border-color,box-shadow] duration-150 ease-ui ${
+                    selected?.id === alert.id
+                      ? 'border-foreground/30 bg-secondary'
+                      : 'border-border bg-card hover:bg-secondary/50 hover:border-foreground/20'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    <label
+                      className="p-2 -m-2 shrink-0 flex items-center justify-center cursor-pointer"
+                      aria-label={`Select alert ${alert.transaction.txn_ref}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleSelectId(alert.id)}
+                        className="h-4 w-4 rounded border-border accent-[hsl(var(--accent))] cursor-pointer"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelected(alert)
+                        window.scrollTo({ top: 0, behavior: 'smooth' })
+                      }}
+                      className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-md"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-medium text-foreground truncate">
+                          {alert.transaction.txn_ref} · {formatCurrency(alert.transaction.amount)}
+                        </span>
+                        <RiskBadge level={alert.transaction.risk_level} score={alert.transaction.combined_score} />
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <CaseStatusBadge status={alert.status} />
+                        <SourceBadge source={alert.transaction.source} isSimulated={alert.transaction.is_simulated} />
+                        <span className="text-[11px] font-mono text-muted-foreground">{alert.transaction.tx_type}</span>
+                      </div>
+                      <div className="mt-2 text-xs text-muted-foreground flex items-center justify-between">
+                        <span>{alert.transaction.location ?? '—'}</span>
+                        <span className="font-mono">{formatDateTime(alert.created_at)}</span>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
           </div>
 
           <div className={`${selected ? 'block' : 'hidden xl:block'} xl:col-span-3 space-y-3`}>
