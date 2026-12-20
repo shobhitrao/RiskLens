@@ -112,7 +112,10 @@ export function ExplainabilityPage() {
                       borderRadius: '8px',
                       fontSize: '12px',
                       color: 'hsl(var(--foreground))',
+                      boxShadow: 'var(--shadow-card-hover)',
                     }}
+                    labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }}
+                    itemStyle={{ color: 'hsl(var(--foreground))' }}
                     formatter={(val: number) => [`${val.toFixed(2)}%`, 'SHAP share']}
                   />
                   <Bar dataKey="importance_pct" fill="hsl(var(--accent))" radius={[0, 3, 3, 0]} isAnimationActive animationDuration={340} animationEasing="ease-out" />

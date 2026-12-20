@@ -114,7 +114,9 @@ export function ReportsPage() {
                   <YAxis tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
                   <Tooltip
                     cursor={{ fill: 'hsl(var(--secondary))' }}
-                    contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))' }}
+                    contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))', boxShadow: 'var(--shadow-card-hover)' }}
+                    labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }}
+                    itemStyle={{ color: 'hsl(var(--foreground))' }}
                     formatter={(val: number) => [formatCurrency(val), 'Volume']}
                   />
                   <Bar dataKey="volume" fill="hsl(var(--accent))" radius={[3, 3, 0, 0]} isAnimationActive animationDuration={340} animationEasing="ease-out" />
@@ -141,7 +143,9 @@ export function ReportsPage() {
                   <YAxis allowDecimals={false} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
                   <Tooltip
                     cursor={{ fill: 'hsl(var(--secondary))' }}
-                    contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))' }}
+                    contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))', boxShadow: 'var(--shadow-card-hover)' }}
+                    labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }}
+                    itemStyle={{ color: 'hsl(var(--foreground))' }}
                   />
                   <Bar dataKey="count" name="Cases" fill="hsl(var(--muted-foreground))" radius={[3, 3, 0, 0]} isAnimationActive animationDuration={340} animationEasing="ease-out" />
                 </BarChart>

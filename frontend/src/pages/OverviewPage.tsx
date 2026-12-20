@@ -213,7 +213,10 @@ export function OverviewPage() {
                       borderRadius: '8px',
                       fontSize: '12px',
                       color: 'hsl(var(--foreground))',
+                      boxShadow: 'var(--shadow-card-hover)',
                     }}
+                    labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }}
+                    itemStyle={{ color: 'hsl(var(--foreground))' }}
                   />
                   <Line
                     type="monotone"

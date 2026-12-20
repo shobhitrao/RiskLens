@@ -240,7 +240,7 @@ export function ModelsPage() {
                       <CartesianGrid strokeDasharray="2 4" stroke="hsl(var(--border))" />
                       <XAxis dataKey="x" type="number" domain={[0, 1]} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} label={{ value: 'Recall', position: 'insideBottom', offset: -6, fontSize: 11, fill: 'hsl(var(--muted-foreground))' }} />
                       <YAxis domain={[0, 1]} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
-                      <Tooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))' }} />
+                      <Tooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))', boxShadow: 'var(--shadow-card-hover)' }} labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }} itemStyle={{ color: 'hsl(var(--foreground))' }} />
                       <Line type="monotone" dataKey="y" name="Precision" stroke="hsl(var(--accent))" dot={false} strokeWidth={2} isAnimationActive={false} />
                     </LineChart>
                   </ResponsiveContainer>
@@ -260,7 +260,7 @@ export function ModelsPage() {
                       <CartesianGrid strokeDasharray="2 4" stroke="hsl(var(--border))" />
                       <XAxis dataKey="x" type="number" domain={[0, 1]} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} label={{ value: 'FPR', position: 'insideBottom', offset: -6, fontSize: 11, fill: 'hsl(var(--muted-foreground))' }} />
                       <YAxis domain={[0, 1]} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
-                      <Tooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))' }} />
+                      <Tooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))', boxShadow: 'var(--shadow-card-hover)' }} labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }} itemStyle={{ color: 'hsl(var(--foreground))' }} />
                       <Line type="monotone" dataKey="y" name="TPR" stroke="hsl(var(--foreground))" dot={false} strokeWidth={1.75} isAnimationActive={false} />
                     </LineChart>
                   </ResponsiveContainer>
@@ -282,7 +282,7 @@ export function ModelsPage() {
                       <CartesianGrid strokeDasharray="2 4" stroke="hsl(var(--border))" />
                       <XAxis dataKey="threshold" minTickGap={28} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} />
                       <YAxis domain={[0, 1]} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
-                      <Tooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))' }} />
+                      <Tooltip contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))', boxShadow: 'var(--shadow-card-hover)' }} labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }} itemStyle={{ color: 'hsl(var(--foreground))' }} />
                       <Legend wrapperStyle={{ fontSize: '12px' }} />
                       <Line type="monotone" dataKey="precision" name="Precision" stroke="hsl(var(--muted-foreground))" dot={false} strokeWidth={1.5} isAnimationActive={false} />
                       <Line type="monotone" dataKey="recall" name="Recall" stroke="#e5a43a" dot={false} strokeWidth={1.5} isAnimationActive={false} />
@@ -348,7 +348,7 @@ export function ModelsPage() {
                       <CartesianGrid strokeDasharray="2 4" stroke="hsl(var(--border))" vertical={false} />
                       <XAxis dataKey="range" tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} />
                       <YAxis allowDecimals={false} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
-                      <Tooltip cursor={{ fill: 'hsl(var(--secondary))' }} contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))' }} />
+                      <Tooltip cursor={{ fill: 'hsl(var(--secondary))' }} contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))', boxShadow: 'var(--shadow-card-hover)' }} labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }} itemStyle={{ color: 'hsl(var(--foreground))' }} />
                       <Legend wrapperStyle={{ fontSize: '12px' }} />
                       <Bar dataKey="total" name="Total" fill="hsl(var(--muted-foreground))" radius={[3, 3, 0, 0]} isAnimationActive={false} />
                       <Bar dataKey="flagged" name="Flagged" fill="#e5484d" radius={[3, 3, 0, 0]} isAnimationActive={false} />

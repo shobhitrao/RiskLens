@@ -99,7 +99,10 @@ export function ShapBarChart({
                 borderRadius: '8px',
                 fontSize: '12px',
                 color: 'hsl(var(--foreground))',
+                boxShadow: 'var(--shadow-card-hover)',
               }}
+              labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }}
+              itemStyle={{ color: 'hsl(var(--foreground))' }}
               formatter={(value: number, _name, props) => {
                 const row = props.payload as ShapContribution
                 const dir = value >= 0 ? 'Increases risk' : 'Decreases risk'
