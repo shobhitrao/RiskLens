@@ -171,4 +171,4 @@ The GitHub Actions workflow runs backend linting, reproducible ML model training
 
 ## 📄 License
 
-Check the repository for a license file before reusing or redistributing this project. A README badge or description alone does not grant reuse rights.
+A license has not yet been specified in this repository. Until a license file is added, do not assume that the code is available for reuse, modification, or redistribution.
