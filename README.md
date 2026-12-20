@@ -1,4 +1,6 @@
 # 🛡️ RiskLens
+
+[![CI](https://github.com/shobhitrao/RiskLens/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shobhitrao/RiskLens/actions/workflows/ci.yml)
 ### AI-Powered Transaction Fraud Detection & Risk Intelligence Platform
 
 <p align="center">
@@ -157,3 +159,16 @@ Instead of simply returning a fraud prediction, RiskLens explains the factors co
 - PaySim and enriched CSV support.
 - Batch prediction.
 - Job history
+
+
+---
+
+## 🧪 Continuous Integration
+
+The GitHub Actions workflow runs backend linting, reproducible ML model training, PostgreSQL migrations, the Pytest suite, frontend type-checking, and a production build on pushes and pull requests targeting the main branches.
+
+[View workflow runs](https://github.com/shobhitrao/RiskLens/actions/workflows/ci.yml)
+
+## 📄 License
+
+Check the repository for a license file before reusing or redistributing this project. A README badge or description alone does not grant reuse rights.
