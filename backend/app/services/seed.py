@@ -67,29 +67,39 @@ def seed_database(db: Session) -> None:
 
     # 4. Seed initial Admin & Analyst users (idempotent)
     if app_settings.seed_demo_data:
-        admin_email = app_settings.seed_admin_email.lower()
-        if db.scalar(select(User).where(User.email == admin_email)) is None:
-            db.add(
-                User(
-                    email=admin_email,
-                    full_name="RiskLens Admin",
-                    password_hash=hash_password(app_settings.seed_admin_password),
-                    role="admin",
-                    is_active=True,
-                )
+        is_prod = app_settings.app_env.lower() == "production"
+        has_default_pw = (
+            app_settings.seed_admin_password == "ChangeMeAdmin!123"
+            or app_settings.seed_analyst_password == "ChangeMeAnalyst!123"
+        )
+        if is_prod and has_default_pw:
+            logger.warning(
+                "Skipping default user seeding in production because default demo passwords are configured."
             )
-        analyst_email = app_settings.seed_analyst_email.lower()
-        if db.scalar(select(User).where(User.email == analyst_email)) is None:
-            db.add(
-                User(
-                    email=analyst_email,
-                    full_name="Fraud Analyst",
-                    password_hash=hash_password(app_settings.seed_analyst_password),
-                    role="analyst",
-                    is_active=True,
+        else:
+            admin_email = app_settings.seed_admin_email.lower()
+            if db.scalar(select(User).where(User.email == admin_email)) is None:
+                db.add(
+                    User(
+                        email=admin_email,
+                        full_name="RiskLens Admin",
+                        password_hash=hash_password(app_settings.seed_admin_password),
+                        role="admin",
+                        is_active=True,
+                    )
                 )
-            )
-        db.commit()
+            analyst_email = app_settings.seed_analyst_email.lower()
+            if db.scalar(select(User).where(User.email == analyst_email)) is None:
+                db.add(
+                    User(
+                        email=analyst_email,
+                        full_name="Fraud Analyst",
+                        password_hash=hash_password(app_settings.seed_analyst_password),
+                        role="analyst",
+                        is_active=True,
+                    )
+                )
+            db.commit()
 
         # 5. Seed starter simulated transactions only when table is empty
         tx_count = db.scalar(select(func.count(Transaction.id))) or 0

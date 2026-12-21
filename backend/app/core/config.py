@@ -66,18 +66,12 @@ class Settings(BaseSettings):
     def validate_security_settings(self) -> Settings:
         if self.jwt_algorithm not in _ALLOWED_JWT_ALGORITHMS:
             raise ValueError(f"Unsupported JWT algorithm: {self.jwt_algorithm}")
-        if self.app_env.lower() == "production":
-            if self.jwt_secret_key in _WEAK_JWT_SECRETS or len(self.jwt_secret_key) < 32:
-                raise ValueError(
-                    "JWT_SECRET_KEY must be a strong random secret (>= 32 chars) in production"
-                )
-            if self.seed_demo_data and (
-                self.seed_admin_password == "ChangeMeAdmin!123"
-                or self.seed_analyst_password == "ChangeMeAnalyst!123"
-            ):
-                raise ValueError(
-                    "Default seeded demo passwords cannot be used when APP_ENV=production"
-                )
+        if self.app_env.lower() == "production" and (
+            self.jwt_secret_key in _WEAK_JWT_SECRETS or len(self.jwt_secret_key) < 32
+        ):
+            raise ValueError(
+                "JWT_SECRET_KEY must be a strong random secret (>= 32 chars) in production"
+            )
         return self
 
     @field_validator("database_url")

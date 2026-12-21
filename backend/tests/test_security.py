@@ -110,14 +110,6 @@ def test_production_config_rejects_weak_secrets() -> None:
             seed_demo_data=False,
         )
 
-    with pytest.raises(ValidationError):
-        Settings(
-            app_env="production",
-            jwt_secret_key="a-very-strong-random-production-secret-key-over-32-chars",
-            seed_demo_data=True,
-            seed_admin_password="ChangeMeAdmin!123",
-        )
-
     valid_prod = Settings(
         app_env="production",
         jwt_secret_key="a-very-strong-random-production-secret-key-over-32-chars",
