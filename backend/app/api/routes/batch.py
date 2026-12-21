@@ -6,6 +6,7 @@ import csv
 import io
 import re
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.deps import get_client_ip, get_current_user
+from app.core.deps import get_client_ip, get_current_user, get_demo_sid
+from app.core.rate_limit import enforce_rate_limit
 from app.core.security import sanitize_csv_cell
 from app.models.batch_job import BatchJob
 from app.models.transaction import Transaction
@@ -31,6 +33,7 @@ from app.services.scoring import (
     get_risk_settings,
     load_active_watchlist,
     score_and_persist_transaction,
+    score_transaction_ephemeral,
 )
 
 router = APIRouter(prefix="/batch", tags=["Batch Prediction"])
@@ -118,6 +121,15 @@ async def upload_batch_csv(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> BatchJobResponse:
+    is_demo = current_user.role == "demo"
+    if is_demo:
+        enforce_rate_limit(
+            request,
+            scope="demo_batch",
+            max_requests=5,
+            subject=get_demo_sid(current_user),
+        )
+
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .csv files are accepted")
 
@@ -145,7 +157,8 @@ async def upload_batch_csv(
     if df.empty:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="CSV contains header but no rows")
 
-    max_rows = get_settings().max_batch_upload_rows
+    settings = get_settings()
+    max_rows = settings.demo_max_batch_rows if is_demo else settings.max_batch_upload_rows
     if len(df) > max_rows:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -159,15 +172,17 @@ async def upload_batch_csv(
             detail=f"CSV missing required columns: {sorted(missing_cols)}",
         )
 
-    job = BatchJob(
-        job_ref=f"BATCH-{uuid.uuid4().hex[:8].upper()}",
-        filename=clean_filename,
-        status="processing",
-        total_rows=len(df),
-        uploaded_by_id=current_user.id,
-    )
-    db.add(job)
-    db.flush()
+    job_ref = f"BATCH-{uuid.uuid4().hex[:8].upper()}"
+    if not is_demo:
+        job = BatchJob(
+            job_ref=job_ref,
+            filename=clean_filename,
+            status="processing",
+            total_rows=len(df),
+            uploaded_by_id=current_user.id,
+        )
+        db.add(job)
+        db.flush()
 
     records: list[dict[str, Any]] = []
     for idx, row in df.iterrows():
@@ -230,37 +245,76 @@ async def upload_batch_csv(
     flagged = high = med = low = 0
     score_sum = 0.0
     for rec, ml_out in zip(records, ml_outputs):
-        txn = score_and_persist_transaction(
-            db,
-            rec,
-            source="batch_csv",
-            is_simulated=False,
-            created_by_id=current_user.id,
-            batch_job_id=job.id,
-            actual_label=rec.get("actual_label"),
-            commit=False,
-            precomputed_ml=ml_out,
-            cached_rules=enabled_rules,
-            cached_settings=risk_settings,
-            cached_model=active_model,
-            cached_watchlist=active_watchlist,
-        )
-        score_sum += txn.combined_score
-        if txn.is_flagged:
-            flagged += 1
-        if txn.risk_level == "high":
-            high += 1
-        elif txn.risk_level == "medium":
-            med += 1
+        if is_demo:
+            txn_dict = score_transaction_ephemeral(
+                db,
+                rec,
+                source="batch_csv",
+                is_simulated=False,
+                actual_label=rec.get("actual_label"),
+                precomputed_ml=ml_out,
+                cached_rules=enabled_rules,
+                cached_settings=risk_settings,
+                cached_model=active_model,
+                cached_watchlist=active_watchlist,
+            )
+            score_sum += float(txn_dict["combined_score"])
+            if txn_dict["is_flagged"]:
+                flagged += 1
+            if txn_dict["risk_level"] == "high":
+                high += 1
+            elif txn_dict["risk_level"] == "medium":
+                med += 1
+            else:
+                low += 1
         else:
-            low += 1
+            txn = score_and_persist_transaction(
+                db,
+                rec,
+                source="batch_csv",
+                is_simulated=False,
+                created_by_id=current_user.id,
+                batch_job_id=job.id,
+                actual_label=rec.get("actual_label"),
+                commit=False,
+                precomputed_ml=ml_out,
+                cached_rules=enabled_rules,
+                cached_settings=risk_settings,
+                cached_model=active_model,
+                cached_watchlist=active_watchlist,
+            )
+            score_sum += txn.combined_score
+            if txn.is_flagged:
+                flagged += 1
+            if txn.risk_level == "high":
+                high += 1
+            elif txn.risk_level == "medium":
+                med += 1
+            else:
+                low += 1
+
+    avg_score = round(score_sum / max(1, len(records)), 2)
+    if is_demo:
+        return BatchJobResponse(
+            id=0,
+            job_ref=f"DEMO-{job_ref}",
+            filename=clean_filename,
+            status="completed",
+            total_rows=len(records),
+            flagged_count=flagged,
+            high_risk_count=high,
+            medium_risk_count=med,
+            low_risk_count=low,
+            avg_score=avg_score,
+            created_at=datetime.now(UTC),
+        )
 
     job.status = "completed"
     job.flagged_count = flagged
     job.high_risk_count = high
     job.medium_risk_count = med
     job.low_risk_count = low
-    job.avg_score = round(score_sum / max(1, len(records)), 2)
+    job.avg_score = avg_score
 
     record_audit(
         db,

@@ -148,9 +148,18 @@ def list_cases(
 
 @router.get("/cases/assignees", summary="List active analysts and admins available for case assignment")
 def list_case_assignees(
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[dict]:
+    if current_user.role == "demo":
+        return [
+            {
+                "id": 0,
+                "full_name": current_user.full_name,
+                "email": current_user.email,
+                "role": "demo",
+            }
+        ]
     users = db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.full_name)).all()
     return [{"id": u.id, "full_name": u.full_name, "email": u.email, "role": u.role} for u in users]
 
@@ -175,6 +184,28 @@ def update_case(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> CaseResponse:
+    if current_user.role == "demo":
+        loaded = _load_case(db, case_id)
+        if loaded is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found")
+        serialized = serialize_case(loaded)
+        if payload.status is not None:
+            serialized["status"] = payload.status
+            serialized["resolved_at"] = (
+                datetime.now(UTC).isoformat()
+                if payload.status in ("confirmed_fraud", "false_alarm")
+                else None
+            )
+        if payload.priority is not None:
+            serialized["priority"] = payload.priority
+        if payload.assigned_to_id is not None:
+            serialized["assigned_to_id"] = 0
+            serialized["assigned_to_name"] = current_user.full_name
+        if payload.resolution_summary is not None:
+            serialized["resolution_summary"] = payload.resolution_summary
+        serialized["updated_at"] = datetime.now(UTC).isoformat()
+        return CaseResponse.model_validate(serialized)
+
     fraud_case = db.get(FraudCase, case_id)
     if fraud_case is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found")
@@ -231,6 +262,17 @@ def add_case_note(
     if fraud_case is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found")
 
+    if current_user.role == "demo":
+        return CaseNoteResponse(
+            id=0,
+            case_id=case_id,
+            author_id=0,
+            author_name=current_user.full_name,
+            author_role="demo",
+            body=payload.body.strip(),
+            created_at=datetime.now(UTC),
+        )
+
     note = CaseNote(case_id=case_id, author_id=current_user.id, body=payload.body.strip())
     db.add(note)
     record_audit(
@@ -268,6 +310,9 @@ def bulk_update_cases(
     cases = db.scalars(select(FraudCase).where(FraudCase.id.in_(unique_ids))).all()
     if not cases:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No matching cases found")
+
+    if current_user.role == "demo":
+        return {"updated_count": len(cases), "status": payload.status}
 
     now = datetime.now(UTC)
     for c in cases:

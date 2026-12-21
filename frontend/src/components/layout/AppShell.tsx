@@ -79,7 +79,7 @@ export function BrandLogo({ className }: { className?: string }) {
 }
 
 export function AppShell() {
-  const { user, isAdmin, logout } = useAuth()
+  const { user, isAdmin, isDemo, logout } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const { connectionStatus, streamStatus, unreadAlertsCount, clearUnreadAlerts } = useLiveStream()
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -281,8 +281,18 @@ export function AppShell() {
           </div>
           <Button variant="outline" size="sm" className="w-full justify-start" onClick={handleLogout}>
             <LogOut className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
-            Sign out
+            {isDemo ? 'Exit Demo' : 'Sign out'}
           </Button>
+          {isDemo && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full justify-start text-xs text-muted-foreground hover:text-foreground"
+              onClick={handleLogout}
+            >
+              Sign in / Create account
+            </Button>
+          )}
         </div>
       </aside>
 
@@ -298,6 +308,12 @@ export function AppShell() {
             >
               <Menu className="h-4 w-4" strokeWidth={1.5} />
             </Button>
+            {isDemo && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                Demo Mode
+              </span>
+            )}
             <span className="text-xs text-muted-foreground hidden sm:inline whitespace-nowrap">
               Sandbox · simulated data
             </span>
@@ -313,6 +329,17 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isDemo && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleLogout}
+                className="hidden sm:inline-flex text-xs"
+              >
+                Exit Demo
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

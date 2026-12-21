@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import jwt
 from fastapi import Depends, HTTPException, Request, status
@@ -13,6 +14,28 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.security import decode_token
 from app.models.user import User
+
+DEMO_USER_EMAIL = "demo@risklens.local"
+DEMO_USER_NAME = "Portfolio Visitor"
+
+
+def build_ephemeral_demo_user(demo_sid: str | None = None) -> User:
+    """Construct a stateless in-memory User principal for isolated guest demo sessions."""
+    user = User(
+        id=0,
+        email=DEMO_USER_EMAIL,
+        full_name=DEMO_USER_NAME,
+        password_hash="",
+        role="demo",
+        is_active=True,
+        created_at=datetime.now(UTC),
+    )
+    user._demo_sid = demo_sid or "guest"  # type: ignore[attr-defined]
+    return user
+
+
+def get_demo_sid(user: User) -> str:
+    return str(getattr(user, "_demo_sid", "guest"))
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -35,6 +58,15 @@ def get_user_from_access_token(token: str, db: Session) -> User:
             detail="Invalid or expired access token",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
+
+    if payload.get("role") == "demo" and user_id == 0:
+        if not get_settings().demo_mode_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Demo mode is disabled",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return build_ephemeral_demo_user(payload.get("demo_sid"))
 
     user = db.get(User, user_id)
     if user is None or not user.is_active:

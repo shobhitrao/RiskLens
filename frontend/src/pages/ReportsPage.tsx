@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Download, Printer } from 'lucide-react'
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { apiFetch, downloadAuthenticatedCsv } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
 import { Button } from '@/components/ui/button'
@@ -9,6 +9,28 @@ import { Skeleton } from '@/components/ui/form-controls'
 import { ErrorBanner, KpiCard, NoticeBanner, PageHeader } from '@/components/shared/StatusUI'
 import { formatCurrency, humanizeLabel } from '@/lib/utils'
 import type { ReportSummary } from '@/types'
+
+const RISK_COLORS: Record<string, string> = {
+  low: '#4cc38a',
+  medium: '#e5a43a',
+  high: '#e5484d',
+}
+
+const CASE_STATUS_META: { key: string; label: string; color: string }[] = [
+  { key: 'open', label: 'Open', color: '#3b82f6' },
+  { key: 'investigating', label: 'Investigating', color: '#8b5cf6' },
+  { key: 'escalated', label: 'Escalated', color: '#e5a43a' },
+  { key: 'confirmed_fraud', label: 'Confirmed', color: '#e5484d' },
+  { key: 'false_alarm', label: 'False alarm', color: '#4cc38a' },
+]
+
+function formatCompactInr(value: number): string {
+  if (value === 0) return '₹0'
+  if (value >= 10_000_000) return `₹${(value / 10_000_000).toFixed(1).replace(/\.0$/, '')}Cr`
+  if (value >= 100_000) return `₹${(value / 100_000).toFixed(1).replace(/\.0$/, '')}L`
+  if (value >= 1_000) return `₹${(value / 1_000).toFixed(1).replace(/\.0$/, '')}K`
+  return `₹${Math.round(value)}`
+}
 
 export function ReportsPage() {
   const { isAdmin } = useAuth()
@@ -47,6 +69,20 @@ export function ReportsPage() {
   if (loading) return <Skeleton className="h-96 w-full" />
   if (error && !summary) return <ErrorBanner message={error} onRetry={load} />
   if (!summary) return null
+
+  const riskChartData = summary.by_risk.map((r) => ({
+    ...r,
+    label: humanizeLabel(r.risk_level),
+    color: RISK_COLORS[r.risk_level] || 'hsl(var(--accent))',
+  }))
+
+  const caseCountMap = new Map(summary.case_status.map((c) => [c.status, c.count]))
+  const caseChartData = CASE_STATUS_META.map((meta) => ({
+    status: meta.key,
+    label: meta.label,
+    color: meta.color,
+    count: caseCountMap.get(meta.key) ?? 0,
+  }))
 
   return (
     <div className="space-y-6">
@@ -108,18 +144,25 @@ export function ReportsPage() {
           <CardContent>
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={summary.by_risk} margin={{ top: 6, right: 12, left: 4, bottom: 4 }}>
+                <BarChart data={riskChartData} margin={{ top: 8, right: 16, left: 4, bottom: 4 }}>
                   <CartesianGrid strokeDasharray="2 4" stroke="hsl(var(--border))" vertical={false} />
-                  <XAxis dataKey="risk_level" tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11 }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} />
-                  <YAxis tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="label" tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11 }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} />
+                  <YAxis width={56} tickFormatter={formatCompactInr} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
                   <Tooltip
                     cursor={{ fill: 'hsl(var(--secondary))' }}
                     contentStyle={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: '8px', fontSize: '12px', color: 'hsl(var(--foreground))', boxShadow: 'var(--shadow-card-hover)' }}
                     labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }}
                     itemStyle={{ color: 'hsl(var(--foreground))' }}
-                    formatter={(val: number) => [formatCurrency(val), 'Volume']}
+                    formatter={(val: number, _name, props) => {
+                      const row = props.payload as { count: number }
+                      return [`${formatCurrency(val)} (${row.count.toLocaleString()} txns)`, 'Exposure']
+                    }}
                   />
-                  <Bar dataKey="volume" fill="hsl(var(--accent))" radius={[3, 3, 0, 0]} isAnimationActive animationDuration={340} animationEasing="ease-out" />
+                  <Bar dataKey="volume" maxBarSize={56} minPointSize={4} radius={[4, 4, 0, 0]} isAnimationActive animationDuration={340} animationEasing="ease-out">
+                    {riskChartData.map((entry) => (
+                      <Cell key={entry.risk_level} fill={entry.color} />
+                    ))}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -135,11 +178,11 @@ export function ReportsPage() {
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
-                  data={summary.case_status.map((c) => ({ ...c, label: humanizeLabel(c.status) }))}
-                  margin={{ top: 6, right: 12, left: -10, bottom: 4 }}
+                  data={caseChartData}
+                  margin={{ top: 8, right: 16, left: -12, bottom: 4 }}
                 >
                   <CartesianGrid strokeDasharray="2 4" stroke="hsl(var(--border))" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11 }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} />
+                  <XAxis dataKey="label" interval={0} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11 }} axisLine={{ stroke: 'hsl(var(--border))' }} tickLine={false} />
                   <YAxis allowDecimals={false} tick={{ fill: 'hsl(var(--muted-foreground))', fontSize: 11, fontFamily: 'Fira Code, monospace' }} axisLine={false} tickLine={false} />
                   <Tooltip
                     cursor={{ fill: 'hsl(var(--secondary))' }}
@@ -147,7 +190,11 @@ export function ReportsPage() {
                     labelStyle={{ color: 'hsl(var(--foreground))', fontWeight: 500, marginBottom: '2px' }}
                     itemStyle={{ color: 'hsl(var(--foreground))' }}
                   />
-                  <Bar dataKey="count" name="Cases" fill="hsl(var(--muted-foreground))" radius={[3, 3, 0, 0]} isAnimationActive animationDuration={340} animationEasing="ease-out" />
+                  <Bar dataKey="count" name="Cases" maxBarSize={48} radius={[4, 4, 0, 0]} isAnimationActive animationDuration={340} animationEasing="ease-out">
+                    {caseChartData.map((entry) => (
+                      <Cell key={entry.status} fill={entry.color} />
+                    ))}
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>

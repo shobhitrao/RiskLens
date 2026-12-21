@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -48,6 +50,18 @@ def upsert_watchlist_entry(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Watchlist value must be at least 2 characters")
     normalized = display.lower()
     reason = payload.reason.strip() if payload.reason and payload.reason.strip() else None
+
+    if current_user.role == "demo":
+        return WatchlistEntryResponse(
+            id=0,
+            entity_type=payload.entity_type,
+            match_value=normalized,
+            display_value=display,
+            list_type=payload.list_type,
+            reason=reason,
+            is_active=True,
+            created_at=datetime.now(UTC),
+        )
 
     existing = db.scalar(
         select(WatchlistEntry).where(

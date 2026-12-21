@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     login_rate_limit_per_minute: int = 15
     refresh_rate_limit_per_minute: int = 30
+    demo_mode_enabled: bool = True
+    demo_rate_limit_per_minute: int = 20
+    demo_max_batch_rows: int = 100
 
     @model_validator(mode="after")
     def validate_security_settings(self) -> Settings:

@@ -11,6 +11,7 @@ function lazyNamed(
 }
 
 const LoginPage = lazyNamed(() => import('@/pages/LoginPage'), 'LoginPage')
+const DemoPage = lazyNamed(() => import('@/pages/DemoPage'), 'DemoPage')
 const OverviewPage = lazyNamed(() => import('@/pages/OverviewPage'), 'OverviewPage')
 const LiveMonitorPage = lazyNamed(() => import('@/pages/LiveMonitorPage'), 'LiveMonitorPage')
 const AnalyzePage = lazyNamed(() => import('@/pages/AnalyzePage'), 'AnalyzePage')
@@ -51,6 +52,7 @@ export function App() {
     <Suspense fallback={<PageFallback />}>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/demo" element={<DemoPage />} />
         <Route element={<ProtectedLayout />}>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/live" element={<LiveMonitorPage />} />

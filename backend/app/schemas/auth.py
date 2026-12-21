@@ -7,7 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
-RoleType = Literal["admin", "analyst"]
+RoleType = Literal["admin", "analyst", "demo"]
+AssignableRoleType = Literal["admin", "analyst"]
 
 
 class LoginRequest(BaseModel):
@@ -47,12 +48,12 @@ class UserCreateRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=120)
     password: str = Field(min_length=8, max_length=72)
-    role: RoleType = "analyst"
+    role: AssignableRoleType = "analyst"
     is_active: bool = True
 
 
 class UserUpdateRequest(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
-    role: RoleType | None = None
+    role: AssignableRoleType | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8, max_length=72)

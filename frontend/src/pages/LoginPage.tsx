@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Eye, EyeOff, Moon, Sun } from 'lucide-react'
+import { Eye, EyeOff, Moon, Play, Sun } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/context/ThemeContext'
 import { BrandLogo } from '@/components/layout/AppShell'
@@ -10,7 +10,7 @@ import { Input, Label } from '@/components/ui/form-controls'
 import { ErrorBanner } from '@/components/shared/StatusUI'
 
 export function LoginPage() {
-  const { login } = useAuth()
+  const { login, demoLogin } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
@@ -18,6 +18,7 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [demoLoading, setDemoLoading] = useState(false)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -30,6 +31,19 @@ export function LoginPage() {
       setError(err instanceof Error ? err.message : 'Sign-in failed')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleTryDemo = async () => {
+    setError(null)
+    setDemoLoading(true)
+    try {
+      await demoLogin()
+      navigate('/')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start demo session')
+    } finally {
+      setDemoLoading(false)
     }
   }
 
@@ -119,10 +133,35 @@ export function LoginPage() {
               </div>
             </div>
 
-            <Button type="submit" className="w-full" disabled={loading}>
+            <Button type="submit" className="w-full" disabled={loading || demoLoading}>
               {loading ? 'Signing in' : 'Sign in'}
             </Button>
           </form>
+
+          <div className="relative">
+            <div className="absolute inset-0 flex items-center">
+              <span className="w-full border-t border-border" />
+            </div>
+            <div className="relative flex justify-center text-[11px] uppercase">
+              <span className="bg-card px-2 text-muted-foreground">or explore instantly</span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full border-accent/40 bg-accent/10 text-foreground hover:bg-accent/20"
+              disabled={loading || demoLoading}
+              onClick={handleTryDemo}
+            >
+              <Play className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+              {demoLoading ? 'Starting live demo…' : 'Try Live Demo'}
+            </Button>
+            <p className="text-[11px] text-center text-muted-foreground">
+              One-click guest sandbox · no email or password required
+            </p>
+          </div>
 
           {import.meta.env.DEV && (
             <div className="border-t border-border pt-4 space-y-2.5">

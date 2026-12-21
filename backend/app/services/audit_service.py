@@ -24,7 +24,7 @@ def record_audit(
     commit: bool = False,
 ) -> AuditLog:
     entry = AuditLog(
-        actor_id=actor.id if actor else None,
+        actor_id=actor.id if (actor and actor.id and actor.id > 0) else None,
         actor_email=actor.email if actor else (actor_email or "system"),
         actor_role=actor.role if actor else (actor_role or "system"),
         action=action,

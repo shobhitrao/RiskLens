@@ -7,7 +7,9 @@ interface AuthContextValue {
   isLoading: boolean
   isAuthenticated: boolean
   isAdmin: boolean
+  isDemo: boolean
   login: (email: string, password: string) => Promise<void>
+  demoLogin: () => Promise<void>
   logout: () => Promise<void>
   refreshUser: () => Promise<void>
 }
@@ -54,6 +56,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(pair.user)
   }, [])
 
+  const demoLogin = useCallback(async () => {
+    const pair = await apiFetch<TokenPairResponse>('/auth/demo', {
+      method: 'POST',
+    })
+    tokenStorage.setPair(pair.access_token, pair.refresh_token)
+    setUser(pair.user)
+  }, [])
+
   const logout = useCallback(async () => {
     const refreshToken = tokenStorage.getRefresh()
     try {
@@ -75,7 +85,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isLoading,
         isAuthenticated: Boolean(user),
         isAdmin: user?.role === 'admin',
+        isDemo: user?.role === 'demo',
         login,
+        demoLogin,
         logout,
         refreshUser,
       }}

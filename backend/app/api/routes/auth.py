@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 
 import jwt
@@ -11,7 +12,13 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.deps import get_client_ip, get_current_user
+from app.core.deps import (
+    DEMO_USER_EMAIL,
+    DEMO_USER_NAME,
+    build_ephemeral_demo_user,
+    get_client_ip,
+    get_current_user,
+)
 from app.core.rate_limit import enforce_rate_limit
 from app.core.security import (
     create_access_token,
@@ -55,6 +62,55 @@ def _issue_pair(db: Session, user: User) -> TokenPairResponse:
         expires_in=expires_in,
         user=UserResponse.model_validate(user),
     )
+
+
+def _issue_demo_pair(demo_sid: str | None = None) -> TokenPairResponse:
+    sid = demo_sid or uuid.uuid4().hex[:12]
+    demo_user = build_ephemeral_demo_user(sid)
+    access_token, expires_in = create_access_token(
+        user_id=0,
+        email=DEMO_USER_EMAIL,
+        role="demo",
+        full_name=DEMO_USER_NAME,
+        extra_claims={"demo_sid": sid},
+    )
+    refresh_token, _jti, _refresh_exp = create_refresh_token(
+        0,
+        extra_claims={"role": "demo", "demo_sid": sid},
+    )
+    return TokenPairResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=expires_in,
+        user=UserResponse.model_validate(demo_user),
+    )
+
+
+@router.post("/demo", response_model=TokenPairResponse, summary="Start an isolated one-click guest demo session")
+def demo_login(request: Request, db: Session = Depends(get_db)) -> TokenPairResponse:
+    settings = get_settings()
+    if not settings.demo_mode_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo mode is currently disabled",
+        )
+    enforce_rate_limit(
+        request,
+        scope="auth_demo",
+        max_requests=settings.demo_rate_limit_per_minute,
+    )
+    pair = _issue_demo_pair()
+    record_audit(
+        db,
+        action="auth.demo_started",
+        resource_type="user",
+        resource_id="demo",
+        actor_email=DEMO_USER_EMAIL,
+        actor_role="demo",
+        ip_address=get_client_ip(request),
+        commit=True,
+    )
+    return pair
 
 
 @router.post("/login", response_model=TokenPairResponse, summary="Authenticate and issue JWT access + refresh tokens")
@@ -135,6 +191,14 @@ def refresh(payload: RefreshRequest, request: Request, db: Session = Depends(get
             detail="Invalid or expired refresh token",
         ) from exc
 
+    if decoded.get("role") == "demo" and user_id == 0:
+        if not get_settings().demo_mode_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Demo mode is disabled",
+            )
+        return _issue_demo_pair(decoded.get("demo_sid"))
+
     stored = db.scalar(select(RefreshToken).where(RefreshToken.jti == jti))
     if stored is None or stored.token_hash != hash_token(payload.refresh_token):
         raise HTTPException(
@@ -194,6 +258,9 @@ def logout(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
+    if current_user.role == "demo":
+        return {"status": "logged_out"}
+
     if payload.refresh_token:
         try:
             decoded = decode_token(payload.refresh_token, expected_type="refresh")

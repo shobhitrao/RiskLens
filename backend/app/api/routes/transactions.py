@@ -9,7 +9,8 @@ from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
-from app.core.deps import get_client_ip, get_current_user
+from app.core.deps import get_client_ip, get_current_user, get_demo_sid
+from app.core.rate_limit import enforce_rate_limit
 from app.models.case import FraudCase
 from app.models.transaction import Transaction
 from app.models.user import User
@@ -20,7 +21,7 @@ from app.schemas.transactions import (
     TransactionResponse,
 )
 from app.services.audit_service import record_audit
-from app.services.scoring import score_and_persist_transaction
+from app.services.scoring import score_and_persist_transaction, score_transaction_ephemeral
 from app.services.serializers import serialize_transaction
 from app.services.ws_manager import ws_manager
 
@@ -229,6 +230,21 @@ async def analyze_transaction(
     db: Session = Depends(get_db),
 ) -> TransactionResponse:
     data = payload.model_dump()
+    if current_user.role == "demo":
+        enforce_rate_limit(
+            request,
+            scope="demo_analyze",
+            max_requests=15,
+            subject=get_demo_sid(current_user),
+        )
+        serialized = score_transaction_ephemeral(
+            db,
+            data,
+            source="manual",
+            is_simulated=True,
+        )
+        return TransactionResponse.model_validate(serialized)
+
     txn = score_and_persist_transaction(
         db,
         data,

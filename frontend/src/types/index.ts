@@ -1,4 +1,4 @@
-export type RoleType = 'admin' | 'analyst'
+export type RoleType = 'admin' | 'analyst' | 'demo'
 export type RiskLevel = 'low' | 'medium' | 'high'
 export type TxType = 'PAYMENT' | 'TRANSFER' | 'CASH_OUT' | 'DEBIT' | 'CASH_IN'
 export type CaseStatus = 'open' | 'investigating' | 'escalated' | 'confirmed_fraud' | 'false_alarm'

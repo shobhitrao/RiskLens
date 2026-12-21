@@ -165,7 +165,8 @@ def evaluate_rules(
         fire("unknown_device", "Payment originated from an unrecognized device")
 
     step = int(record.get("step", 14))
-    hour = int(record.get("hour_of_day", step % 24)) % 24
+    raw_hour = record.get("hour_of_day")
+    hour = int(raw_hour if raw_hour is not None else step % 24) % 24
     r_hour = enabled_rules.get("unusual_hour")
     if r_hour:
         start_h = int(r_hour.params.get("start_hour", 0))

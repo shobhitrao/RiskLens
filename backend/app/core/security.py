@@ -44,7 +44,14 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-def create_access_token(user_id: int, email: str, role: str, full_name: str) -> tuple[str, int]:
+def create_access_token(
+    user_id: int,
+    email: str,
+    role: str,
+    full_name: str,
+    *,
+    extra_claims: dict[str, Any] | None = None,
+) -> tuple[str, int]:
     settings = get_settings()
     now = datetime.now(UTC)
     expires_delta = timedelta(minutes=settings.access_token_expire_minutes)
@@ -59,11 +66,17 @@ def create_access_token(user_id: int, email: str, role: str, full_name: str) -> 
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
+    if extra_claims:
+        payload.update(extra_claims)
     token = jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
     return token, int(expires_delta.total_seconds())
 
 
-def create_refresh_token(user_id: int) -> tuple[str, str, datetime]:
+def create_refresh_token(
+    user_id: int,
+    *,
+    extra_claims: dict[str, Any] | None = None,
+) -> tuple[str, str, datetime]:
     settings = get_settings()
     now = datetime.now(UTC)
     exp = now + timedelta(days=settings.refresh_token_expire_days)
@@ -75,6 +88,8 @@ def create_refresh_token(user_id: int) -> tuple[str, str, datetime]:
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
+    if extra_claims:
+        payload.update(extra_claims)
     token = jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
     return token, jti, exp
 
