@@ -1,6 +1,7 @@
 import { Suspense, lazy, type ComponentType } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from '@/context/AuthContext'
+import { RequireAuth } from '@/context/GuestAuthContext'
 import { AppShell } from '@/components/layout/AppShell'
 
 function lazyNamed(
@@ -34,8 +35,8 @@ function PageFallback() {
   )
 }
 
-function ProtectedLayout() {
-  const { isAuthenticated, isLoading } = useAuth()
+function WorkspaceLayout() {
+  const { isLoading } = useAuth()
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background text-sm text-muted-foreground">
@@ -43,7 +44,6 @@ function ProtectedLayout() {
       </div>
     )
   }
-  if (!isAuthenticated) return <Navigate to="/login" replace />
   return <AppShell />
 }
 
@@ -53,7 +53,7 @@ export function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/demo" element={<DemoPage />} />
-        <Route element={<ProtectedLayout />}>
+        <Route element={<WorkspaceLayout />}>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/live" element={<LiveMonitorPage />} />
           <Route path="/analyze" element={<AnalyzePage />} />
@@ -64,8 +64,22 @@ export function App() {
           <Route path="/models" element={<ModelsPage />} />
           <Route path="/batch" element={<BatchPage />} />
           <Route path="/reports" element={<ReportsPage />} />
-          <Route path="/users" element={<UsersPage />} />
-          <Route path="/audit-logs" element={<AuditLogsPage />} />
+          <Route
+            path="/users"
+            element={
+              <RequireAuth reason="Sign in with an administrator account to manage workspace users.">
+                <UsersPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/audit-logs"
+            element={
+              <RequireAuth reason="Sign in with an administrator account to view audit logs.">
+                <AuditLogsPage />
+              </RequireAuth>
+            }
+          />
           <Route path="/settings" element={<SettingsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

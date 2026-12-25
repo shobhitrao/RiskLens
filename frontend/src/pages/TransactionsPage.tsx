@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ChevronLeft, ChevronRight, Download, RotateCcw, Search, SlidersHorizontal } from 'lucide-react'
 import { apiFetch, downloadAuthenticatedCsv } from '@/lib/api'
+import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input, Select, Skeleton } from '@/components/ui/form-controls'
@@ -18,6 +21,9 @@ import type { Paginated, Transaction } from '@/types'
 
 export function TransactionsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
+  const { isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
+  const { requireAuth } = useRequireAuth()
   const urlSearch = searchParams.get('search') ?? ''
   const [data, setData] = useState<Paginated<Transaction> | null>(null)
   const [search, setSearch] = useState(urlSearch)
@@ -52,6 +58,33 @@ export function TransactionsPage() {
   }
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      const q = search.trim().toLowerCase()
+      const filtered = demoBundle.transactions.filter((t) => {
+        if (q) {
+          const hay = `${t.txn_ref} ${t.location || ''} ${t.merchant_name || ''} ${t.name_orig} ${t.name_dest}`.toLowerCase()
+          if (!hay.includes(q)) return false
+        }
+        if (riskLevel !== 'all' && t.risk_level !== riskLevel) return false
+        if (txType !== 'all' && t.tx_type !== txType) return false
+        if (source !== 'all' && t.source !== source) return false
+        return true
+      })
+      filtered.sort((a, b) => {
+        if (sortBy === 'amount') return b.amount - a.amount
+        if (sortBy === 'combined_score') return b.combined_score - a.combined_score
+        if (sortBy === 'ml_probability') return b.ml_probability - a.ml_probability
+        return new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      })
+      const pageSize = 15
+      const total = filtered.length
+      const totalPages = Math.max(1, Math.ceil(total / pageSize))
+      const slice = filtered.slice((page - 1) * pageSize, page * pageSize)
+      setData({ items: slice, total, page, page_size: pageSize, total_pages: totalPages })
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setLoading(true)
       setError(null)
@@ -73,7 +106,7 @@ export function TransactionsPage() {
     } finally {
       setLoading(false)
     }
-  }, [page, search, riskLevel, txType, source, sortBy])
+  }, [page, search, riskLevel, txType, source, sortBy, isGuest, demoBundle.transactions])
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 150)
@@ -81,6 +114,9 @@ export function TransactionsPage() {
   }, [load])
 
   const exportCsv = async () => {
+    if (!requireAuth('Sign in to export transaction data as CSV.', () => void exportCsv())) {
+      return
+    }
     const params = new URLSearchParams()
     if (riskLevel !== 'all') params.set('risk_level', riskLevel)
     if (source !== 'all') params.set('source', source)

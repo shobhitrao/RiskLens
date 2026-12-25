@@ -3,6 +3,8 @@ import { Download, Printer } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { apiFetch, downloadAuthenticatedCsv } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/form-controls'
@@ -33,13 +35,21 @@ function formatCompactInr(value: number): string {
 }
 
 export function ReportsPage() {
-  const { isAdmin } = useAuth()
+  const { isAdmin, isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
+  const { requireAuth } = useRequireAuth()
   const [summary, setSummary] = useState<ReportSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [exportNotice, setExportNotice] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      setSummary(demoBundle.reports)
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setError(null)
       const data = await apiFetch<ReportSummary>('/reports/summary')
@@ -49,13 +59,16 @@ export function ReportsPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [isGuest, demoBundle.reports])
 
   useEffect(() => {
     void load()
   }, [load])
 
   const exportFile = async (path: string, filename: string) => {
+    if (!requireAuth('Sign in to export fraud reports and audit CSVs.', () => void exportFile(path, filename))) {
+      return
+    }
     setError(null)
     setExportNotice(null)
     try {

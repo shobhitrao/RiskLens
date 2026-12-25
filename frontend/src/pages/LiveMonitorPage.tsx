@@ -1,5 +1,8 @@
 import { useState } from 'react'
 import { Pause, Play, Square, Trash2, Zap } from 'lucide-react'
+import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { useLiveStream } from '@/context/LiveStreamContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -18,6 +21,9 @@ import { formatCurrency, formatDateTime, formatPct, humanizeLabel } from '@/lib/
 import type { Transaction } from '@/types'
 
 export function LiveMonitorPage() {
+  const { isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
+  const { requireAuth } = useRequireAuth()
   const {
     connectionStatus,
     streamStatus,
@@ -35,7 +41,23 @@ export function LiveMonitorPage() {
   const [error, setError] = useState<string | null>(null)
   const [selectedTxn, setSelectedTxn] = useState<Transaction | null>(null)
 
+  const displayedTxns = isGuest ? demoBundle.transactions.slice(0, 6) : liveTransactions
+  const displayedAlerts = isGuest
+    ? demoBundle.transactions
+        .filter((t) => t.is_flagged)
+        .slice(0, 3)
+        .map((t) => ({
+          id: t.txn_ref,
+          message: `Preview alert ${t.txn_ref} (${t.risk_level.toUpperCase()}, ${t.combined_score.toFixed(1)})`,
+          transaction: t,
+          receivedAt: t.created_at,
+        }))
+    : liveAlerts
+
   const runAction = async (fn: () => Promise<unknown>) => {
+    if (!requireAuth('Sign in to start or simulate the live transaction stream.', () => void runAction(fn))) {
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -133,7 +155,7 @@ export function LiveMonitorPage() {
           hint={`${humanizeLabel(connectionStatus)} · ${streamStatus.connected_clients} clients`}
           tone={streamStatus.state === 'running' ? 'low' : streamStatus.state === 'paused' ? 'medium' : 'default'}
         />
-        <KpiCard label="Events emitted" value={streamStatus.emitted_count} hint={`Buffer: ${liveTransactions.length} rows`} />
+        <KpiCard label="Events emitted" value={isGuest ? displayedTxns.length : streamStatus.emitted_count} hint={`Buffer: ${displayedTxns.length} rows`} />
         <KpiCard label="Alerts fired" value={streamStatus.flagged_count} tone="high" hint="Routed to fraud alerts" />
         <Card className="p-4 sm:p-5 space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -182,7 +204,7 @@ export function LiveMonitorPage() {
             </Button>
           </CardHeader>
           <CardContent>
-            {liveTransactions.length === 0 ? (
+            {displayedTxns.length === 0 ? (
               <EmptyState
                 title="Waiting for transactions"
                 description="Press Start to begin streaming or Burst 5 to score an immediate batch."
@@ -191,7 +213,7 @@ export function LiveMonitorPage() {
               <>
                 {/* Mobile feed list (<768px) */}
                 <div className="md:hidden divide-y divide-border max-h-[460px] overflow-y-auto">
-                  {liveTransactions.map((txn) => (
+                  {displayedTxns.map((txn) => (
                     <button
                       key={txn.txn_ref}
                       type="button"
@@ -233,7 +255,7 @@ export function LiveMonitorPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {liveTransactions.map((txn) => (
+                      {displayedTxns.map((txn) => (
                         <tr
                           key={txn.txn_ref}
                           onClick={() => setSelectedTxn(txn)}
@@ -274,12 +296,12 @@ export function LiveMonitorPage() {
             <CardDescription>Flagged events received in this session</CardDescription>
           </CardHeader>
           <CardContent className="space-y-2 max-h-[480px] overflow-y-auto">
-            {liveAlerts.length === 0 ? (
+            {displayedAlerts.length === 0 ? (
               <p className="text-xs text-muted-foreground rounded-lg border border-dashed border-border p-4 text-center">
                 No alerts received yet
               </p>
             ) : (
-              liveAlerts.map((alert) => (
+              displayedAlerts.map((alert) => (
                 <button
                   key={alert.id}
                   type="button"

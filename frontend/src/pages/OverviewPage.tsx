@@ -11,6 +11,9 @@ import {
   YAxis,
 } from 'recharts'
 import { apiFetch, downloadAuthenticatedCsv } from '@/lib/api'
+import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { useLiveStream } from '@/context/LiveStreamContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -34,6 +37,9 @@ const RISK_BAR_COLORS: Record<string, string> = {
 
 export function OverviewPage() {
   const navigate = useNavigate()
+  const { isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
+  const { requireAuth } = useRequireAuth()
   const { simulateBatch, liveTransactions } = useLiveStream()
   const [data, setData] = useState<DashboardOverview | null>(null)
   const [loading, setLoading] = useState(true)
@@ -42,6 +48,12 @@ export function OverviewPage() {
   const [selectedTxn, setSelectedTxn] = useState<Transaction | null>(null)
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      setData(demoBundle.overview)
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setError(null)
       const res = await apiFetch<DashboardOverview>('/dashboard/overview')
@@ -51,7 +63,7 @@ export function OverviewPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [isGuest, demoBundle.overview])
 
   useEffect(() => {
     void load()
@@ -59,12 +71,15 @@ export function OverviewPage() {
 
   const latestLiveRef = liveTransactions[0]?.txn_ref
   useEffect(() => {
-    if (!latestLiveRef) return
+    if (!latestLiveRef || isGuest) return
     const timer = window.setTimeout(() => void load(), 1200)
     return () => window.clearTimeout(timer)
-  }, [latestLiveRef, load])
+  }, [latestLiveRef, load, isGuest])
 
   const handleSimulate10 = async () => {
+    if (!requireAuth('Sign in to generate and persist simulated transactions.', () => void handleSimulate10())) {
+      return
+    }
     setSimulating(true)
     try {
       await simulateBatch(10, 0.25)

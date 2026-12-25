@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { FlaskConical, Moon, Plus, Save, Sun, Trash2 } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { useTheme } from '@/context/ThemeContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -18,7 +20,9 @@ import type {
 } from '@/types'
 
 export function SettingsPage() {
-  const { isAdmin } = useAuth()
+  const { isAdmin, isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
+  const { requireAuth } = useRequireAuth()
   const { theme, setTheme } = useTheme()
   const [settings, setSettings] = useState<RiskSettings | null>(null)
   const [rules, setRules] = useState<FraudRule[]>([])
@@ -55,6 +59,24 @@ export function SettingsPage() {
   const [addingWatch, setAddingWatch] = useState(false)
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      setSettings({
+        medium_risk_threshold: 35,
+        high_risk_threshold: 70,
+        ml_weight: 0.65,
+        ml_threshold_override: null,
+        auto_create_case_for_high: true,
+        auto_flag_on_ml_threshold: true,
+        live_interval_seconds: 2.0,
+        live_fraud_rate: 0.14,
+        updated_at: new Date().toISOString(),
+      })
+      setRules(demoBundle.rules)
+      setWatchlist([])
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setError(null)
       const [s, r, w] = await Promise.all([
@@ -76,7 +98,7 @@ export function SettingsPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [isGuest, demoBundle.rules])
 
   useEffect(() => {
     void load()
@@ -152,6 +174,9 @@ export function SettingsPage() {
   const handleAddWatchlist = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!wValue.trim()) return
+    if (!requireAuth('Sign in to add entries to the fraud watchlist.', () => {})) {
+      return
+    }
     setAddingWatch(true)
     setError(null)
     setSavedMsg(null)

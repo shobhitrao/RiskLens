@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Download, FileSpreadsheet, Upload } from 'lucide-react'
 import { apiFetch, downloadAuthenticatedCsv } from '@/lib/api'
+import { useAuth } from '@/context/AuthContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -11,6 +13,8 @@ import { formatDateTime } from '@/lib/utils'
 import type { BatchJob } from '@/types'
 
 export function BatchPage() {
+  const { isGuest } = useAuth()
+  const { requireAuth } = useRequireAuth()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [jobs, setJobs] = useState<BatchJob[]>([])
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
@@ -21,6 +25,12 @@ export function BatchPage() {
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
 
   const loadJobs = useCallback(async () => {
+    if (isGuest) {
+      setJobs([])
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setError(null)
       const data = await apiFetch<BatchJob[]>('/batch/jobs')
@@ -30,13 +40,16 @@ export function BatchPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [isGuest])
 
   useEffect(() => {
     void loadJobs()
   }, [loadJobs])
 
   const handleUpload = async () => {
+    if (!requireAuth('Sign in to upload CSV files for batch scoring.', () => void handleUpload())) {
+      return
+    }
     if (!selectedFile) return
     setUploading(true)
     setError(null)
@@ -62,6 +75,9 @@ export function BatchPage() {
   }
 
   const handleDownloadCsv = async (path: string, filename: string) => {
+    if (!requireAuth('Sign in to download batch CSV files.', () => void handleDownloadCsv(path, filename))) {
+      return
+    }
     setError(null)
     try {
       await downloadAuthenticatedCsv(path, filename)
@@ -119,6 +135,9 @@ export function BatchPage() {
             onDrop={(e) => {
               e.preventDefault()
               setDragging(false)
+              if (!requireAuth('Sign in to upload CSV files for batch scoring.', () => {})) {
+                return
+              }
               const dropped = e.dataTransfer.files?.[0]
               if (!dropped) return
               if (!dropped.name.toLowerCase().endsWith('.csv') && dropped.type !== 'text/csv') {
@@ -142,6 +161,14 @@ export function BatchPage() {
                   aria-label="Choose CSV file"
                   type="file"
                   accept=".csv,text/csv"
+                  onClick={(e) => {
+                    if (isGuest) {
+                      e.preventDefault()
+                      requireAuth('Sign in to upload CSV files for batch scoring.', () => {
+                        inputRef.current?.click()
+                      })
+                    }
+                  }}
                   onChange={(e) => {
                     setSelectedFile(e.target.files?.[0] || null)
                     setError(null)

@@ -10,9 +10,11 @@ import { Input, Label } from '@/components/ui/form-controls'
 import { ErrorBanner } from '@/components/shared/StatusUI'
 
 export function LoginPage() {
-  const { login, demoLogin } = useAuth()
+  const { login, register, demoLogin } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const navigate = useNavigate()
+  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -25,10 +27,14 @@ export function LoginPage() {
     setError(null)
     setLoading(true)
     try {
-      await login(email.trim(), password)
+      if (mode === 'login') {
+        await login(email.trim(), password)
+      } else {
+        await register(fullName.trim(), email.trim(), password)
+      }
       navigate('/')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed')
+      setError(err instanceof Error ? err.message : 'Authentication failed')
     } finally {
       setLoading(false)
     }
@@ -82,16 +88,51 @@ export function LoginPage() {
         </div>
 
         <Card className="p-5 sm:p-6 space-y-5">
-          <div className="space-y-1">
-            <h1 className="text-base font-medium text-foreground">Sign in</h1>
-            <p className="text-xs text-muted-foreground">
-              Use your workspace credentials
-            </p>
+          <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-secondary/60 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login')
+                setError(null)
+              }}
+              className={`rounded-md py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                mode === 'login' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register')
+                setError(null)
+              }}
+              className={`rounded-md py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                mode === 'register' ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Create account
+            </button>
           </div>
 
           {error && <ErrorBanner message={error} />}
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {mode === 'register' && (
+              <div className="space-y-1.5">
+                <Label htmlFor="login-fullname">Full name</Label>
+                <Input
+                  id="login-fullname"
+                  type="text"
+                  autoComplete="name"
+                  required
+                  minLength={2}
+                  placeholder="Jane Doe"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                />
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="login-email">Email</Label>
               <Input
@@ -134,7 +175,13 @@ export function LoginPage() {
             </div>
 
             <Button type="submit" className="w-full" disabled={loading || demoLoading}>
-              {loading ? 'Signing in' : 'Sign in'}
+              {loading
+                ? mode === 'login'
+                  ? 'Signing in'
+                  : 'Creating account'
+                : mode === 'login'
+                  ? 'Sign in'
+                  : 'Create account'}
             </Button>
           </form>
 

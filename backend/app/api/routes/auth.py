@@ -24,6 +24,7 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    hash_password,
     hash_token,
     verify_password,
 )
@@ -32,6 +33,7 @@ from app.schemas.auth import (
     LoginRequest,
     LogoutRequest,
     RefreshRequest,
+    RegisterRequest,
     TokenPairResponse,
     UserResponse,
 )
@@ -110,6 +112,48 @@ def demo_login(request: Request, db: Session = Depends(get_db)) -> TokenPairResp
         ip_address=get_client_ip(request),
         commit=True,
     )
+    return pair
+
+
+@router.post("/register", response_model=TokenPairResponse, status_code=status.HTTP_201_CREATED, summary="Create a new analyst account and issue JWT tokens")
+def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)) -> TokenPairResponse:
+    email = payload.email.lower().strip()
+    enforce_rate_limit(
+        request,
+        scope="auth_register",
+        max_requests=10,
+        subject=email,
+    )
+    if db.scalar(select(User).where(User.email == email)) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists",
+        )
+
+    user = User(
+        email=email,
+        full_name=payload.full_name.strip(),
+        password_hash=hash_password(payload.password),
+        role="analyst",
+        is_active=True,
+        last_login_at=datetime.now(UTC),
+    )
+    db.add(user)
+    db.flush()
+    pair = _issue_pair(db, user)
+    record_audit(
+        db,
+        action="auth.register",
+        resource_type="user",
+        resource_id=str(user.id),
+        actor=user,
+        ip_address=get_client_ip(request),
+        details={"role": user.role},
+        commit=False,
+    )
+    db.commit()
+    db.refresh(user)
+    pair.user = UserResponse.model_validate(user)
     return pair
 
 

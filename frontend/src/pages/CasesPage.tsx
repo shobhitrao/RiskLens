@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowLeft, Briefcase, Download, MessageSquarePlus, Save } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
+import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label, Select, Skeleton, Textarea } from '@/components/ui/form-controls'
@@ -20,6 +23,9 @@ import type { CaseAssignee, CasePriority, CaseStatus, FraudCase, Paginated } fro
 
 export function CasesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
+  const { isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
+  const { requireAuth } = useRequireAuth()
   const [cases, setCases] = useState<Paginated<FraudCase> | null>(null)
   const [assignees, setAssignees] = useState<CaseAssignee[]>([])
   const [selectedCase, setSelectedCase] = useState<FraudCase | null>(null)
@@ -44,6 +50,18 @@ export function CasesPage() {
   }
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      const filtered = statusFilter === 'all' ? demoBundle.cases : demoBundle.cases.filter((c) => c.status === statusFilter)
+      setCases({ items: filtered, total: filtered.length, page: 1, page_size: 50, total_pages: 1 })
+      setAssignees([{ id: 0, full_name: 'Demo Analyst', email: 'demo@risklens.local', role: 'analyst' }])
+      if (!selectedCase && filtered.length > 0 && window.innerWidth >= 1280) {
+        setSelectedCase(filtered[0])
+        syncForm(filtered[0])
+      }
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setError(null)
       const params = new URLSearchParams({ page: '1', page_size: '50' })
@@ -75,7 +93,7 @@ export function CasesPage() {
     } finally {
       setLoading(false)
     }
-  }, [statusFilter, searchParams])
+  }, [statusFilter, searchParams, isGuest, demoBundle.cases])
 
   useEffect(() => {
     void load()
@@ -95,6 +113,9 @@ export function CasesPage() {
 
   const handleSave = async () => {
     if (!selectedCase) return
+    if (!requireAuth('Sign in to update investigation case status and resolution.', () => void handleSave())) {
+      return
+    }
     setSaving(true)
     setError(null)
     setFeedback(null)
@@ -124,6 +145,9 @@ export function CasesPage() {
   const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!selectedCase || !noteBody.trim()) return
+    if (!requireAuth('Sign in to add investigation notes to a case.', () => {})) {
+      return
+    }
     setAddingNote(true)
     setError(null)
     setFeedback(null)

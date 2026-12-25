@@ -6,9 +6,11 @@ interface AuthContextValue {
   user: User | null
   isLoading: boolean
   isAuthenticated: boolean
+  isGuest: boolean
   isAdmin: boolean
   isDemo: boolean
   login: (email: string, password: string) => Promise<void>
+  register: (fullName: string, email: string, password: string) => Promise<void>
   demoLogin: () => Promise<void>
   logout: () => Promise<void>
   refreshUser: () => Promise<void>
@@ -56,6 +58,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(pair.user)
   }, [])
 
+  const register = useCallback(async (fullName: string, email: string, password: string) => {
+    const pair = await apiFetch<TokenPairResponse>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ full_name: fullName, email, password }),
+    })
+    tokenStorage.setPair(pair.access_token, pair.refresh_token)
+    setUser(pair.user)
+  }, [])
+
   const demoLogin = useCallback(async () => {
     const pair = await apiFetch<TokenPairResponse>('/auth/demo', {
       method: 'POST',
@@ -84,9 +95,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         isLoading,
         isAuthenticated: Boolean(user),
+        isGuest: !isLoading && !user,
         isAdmin: user?.role === 'admin',
         isDemo: user?.role === 'demo',
         login,
+        register,
         demoLogin,
         logout,
         refreshUser,

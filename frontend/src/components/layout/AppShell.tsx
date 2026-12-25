@@ -25,6 +25,8 @@ import {
 import { apiFetch } from '@/lib/api'
 import type { Paginated, Transaction } from '@/types'
 import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { useTheme } from '@/context/ThemeContext'
 import { useLiveStream } from '@/context/LiveStreamContext'
 import { Button } from '@/components/ui/button'
@@ -79,7 +81,9 @@ export function BrandLogo({ className }: { className?: string }) {
 }
 
 export function AppShell() {
-  const { user, isAdmin, isDemo, logout } = useAuth()
+  const { user, isAdmin, isDemo, isGuest, logout } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
+  const { openAuthModal } = useRequireAuth()
   const { theme, toggleTheme } = useTheme()
   const { connectionStatus, streamStatus, unreadAlertsCount, clearUnreadAlerts } = useLiveStream()
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -133,21 +137,33 @@ export function AppShell() {
       return
     }
     const timer = window.setTimeout(() => {
+      if (isGuest) {
+        const q = paletteQuery.trim().toLowerCase()
+        const filtered = demoBundle.transactions.filter(
+          (t) =>
+            t.txn_ref.toLowerCase().includes(q) ||
+            (t.merchant_name || '').toLowerCase().includes(q) ||
+            (t.location || '').toLowerCase().includes(q),
+        )
+        setPaletteTxns(filtered.slice(0, 5))
+        return
+      }
       const params = new URLSearchParams({ search: paletteQuery.trim(), page_size: '5' })
       void apiFetch<Paginated<Transaction>>(`/transactions?${params.toString()}`)
         .then((res) => setPaletteTxns(res.items))
         .catch(() => setPaletteTxns([]))
     }, 150)
     return () => window.clearTimeout(timer)
-  }, [paletteOpen, paletteQuery])
+  }, [paletteOpen, paletteQuery, isGuest, demoBundle.transactions])
 
   const handleLogout = async () => {
     await logout()
-    navigate('/login')
+    navigate('/')
   }
 
-  const statusText =
-    connectionStatus === 'connected'
+  const statusText = isGuest
+    ? 'Preview dataset'
+    : connectionStatus === 'connected'
       ? streamStatus.state === 'running'
         ? 'Connected · live'
         : streamStatus.state === 'paused'
@@ -159,8 +175,9 @@ export function AppShell() {
           ? 'Connecting'
           : 'Offline'
 
-  const statusDotClass =
-    connectionStatus === 'connected'
+  const statusDotClass = isGuest
+    ? 'bg-accent'
+    : connectionStatus === 'connected'
       ? 'bg-emerald-500'
       : connectionStatus === 'disconnected'
         ? 'bg-red-500'
@@ -270,28 +287,37 @@ export function AppShell() {
         </nav>
 
         <div className="shrink-0 border-t border-border p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="min-w-0">
-              <div className="truncate text-[13px] font-medium text-foreground">{user?.full_name}</div>
-              <div className="truncate text-xs text-muted-foreground">{user?.email}</div>
-            </div>
-            <span className="text-[11px] font-mono text-muted-foreground capitalize shrink-0">
-              {user?.role}
-            </span>
-          </div>
-          <Button variant="outline" size="sm" className="w-full justify-start" onClick={handleLogout}>
-            <LogOut className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
-            {isDemo ? 'Exit Demo' : 'Sign out'}
-          </Button>
-          {isDemo && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="w-full justify-start text-xs text-muted-foreground hover:text-foreground"
-              onClick={handleLogout}
-            >
-              Sign in / Create account
-            </Button>
+          {isGuest ? (
+            <>
+              <div className="space-y-0.5">
+                <div className="text-[13px] font-medium text-foreground">Guest Visitor</div>
+                <div className="text-xs text-muted-foreground">Exploring in Preview Mode</div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" size="sm" onClick={() => openAuthModal({ mode: 'login' })}>
+                  Sign In
+                </Button>
+                <Button size="sm" onClick={() => openAuthModal({ mode: 'register' })}>
+                  Sign Up
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="min-w-0">
+                  <div className="truncate text-[13px] font-medium text-foreground">{user?.full_name}</div>
+                  <div className="truncate text-xs text-muted-foreground">{user?.email}</div>
+                </div>
+                <span className="text-[11px] font-mono text-muted-foreground capitalize shrink-0">
+                  {user?.role}
+                </span>
+              </div>
+              <Button variant="outline" size="sm" className="w-full justify-start" onClick={handleLogout}>
+                <LogOut className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
+                {isDemo ? 'Exit Demo' : 'Sign out'}
+              </Button>
+            </>
           )}
         </div>
       </aside>
@@ -308,6 +334,12 @@ export function AppShell() {
             >
               <Menu className="h-4 w-4" strokeWidth={1.5} />
             </Button>
+            {isGuest && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-accent/10 px-2.5 py-0.5 text-[11px] font-medium text-accent shrink-0">
+                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                Preview Mode
+              </span>
+            )}
             {isDemo && (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
                 <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
@@ -329,6 +361,27 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isGuest && (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => openAuthModal({ mode: 'login' })}
+                  className="text-xs"
+                >
+                  Sign In
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => openAuthModal({ mode: 'register' })}
+                  className="hidden sm:inline-flex text-xs"
+                >
+                  Sign Up
+                </Button>
+              </div>
+            )}
             {isDemo && (
               <Button
                 type="button"

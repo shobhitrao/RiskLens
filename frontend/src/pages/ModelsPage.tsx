@@ -14,6 +14,7 @@ import {
 } from 'recharts'
 import { apiFetch } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -23,7 +24,8 @@ import { formatPct } from '@/lib/utils'
 import type { MLModelRecord, ModelTelemetryResponse } from '@/types'
 
 export function ModelsPage() {
-  const { isAdmin } = useAuth()
+  const { isAdmin, isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
   const [models, setModels] = useState<MLModelRecord[]>([])
   const [telemetry, setTelemetry] = useState<ModelTelemetryResponse | null>(null)
   const [selectedKey, setSelectedKey] = useState<string>('')
@@ -33,6 +35,17 @@ export function ModelsPage() {
   const [notice, setNotice] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      setModels(demoBundle.models)
+      setTelemetry(demoBundle.telemetry)
+      if (!selectedKey && demoBundle.models.length > 0) {
+        const active = demoBundle.models.find((m) => m.is_active) || demoBundle.models[0]
+        setSelectedKey(active.model_key)
+      }
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setError(null)
       const [list, tel] = await Promise.all([
@@ -50,7 +63,7 @@ export function ModelsPage() {
     } finally {
       setLoading(false)
     }
-  }, [selectedKey])
+  }, [selectedKey, isGuest, demoBundle.models, demoBundle.telemetry])
 
   useEffect(() => {
     void load()

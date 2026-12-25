@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, CheckCircle2, ExternalLink, RotateCcw, Search, ShieldAlert, XCircle } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
+import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input, Select, Skeleton } from '@/components/ui/form-controls'
@@ -21,6 +24,9 @@ import type { FraudCase, Paginated } from '@/types'
 
 export function AlertsPage() {
   const navigate = useNavigate()
+  const { isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
+  const { requireAuth } = useRequireAuth()
   const [data, setData] = useState<Paginated<FraudCase> | null>(null)
   const [statusFilter, setStatusFilter] = useState('all')
   const [riskFilter, setRiskFilter] = useState('all')
@@ -33,6 +39,22 @@ export function AlertsPage() {
   const [feedback, setFeedback] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      const q = search.trim().toLowerCase()
+      const filtered = demoBundle.cases.filter((c) => {
+        if (statusFilter !== 'all' && c.status !== statusFilter) return false
+        if (riskFilter !== 'all' && c.transaction.risk_level !== riskFilter) return false
+        if (q) {
+          const hay = `${c.case_ref} ${c.transaction.txn_ref} ${c.transaction.location || ''} ${c.transaction.merchant_name || ''}`.toLowerCase()
+          if (!hay.includes(q)) return false
+        }
+        return true
+      })
+      setData({ items: filtered, total: filtered.length, page: 1, page_size: 50, total_pages: 1 })
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setError(null)
       const params = new URLSearchParams({ page: '1', page_size: '50' })
@@ -50,7 +72,7 @@ export function AlertsPage() {
     } finally {
       setLoading(false)
     }
-  }, [statusFilter, riskFilter, search, selected?.id])
+  }, [statusFilter, riskFilter, search, selected?.id, isGuest, demoBundle.cases])
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 150)
@@ -58,6 +80,9 @@ export function AlertsPage() {
   }, [load])
 
   const decide = async (caseId: number, status: 'confirmed_fraud' | 'false_alarm' | 'investigating') => {
+    if (!requireAuth('Sign in to triage fraud alerts and update case dispositions.', () => void decide(caseId, status))) {
+      return
+    }
     setActing(true)
     setError(null)
     setFeedback(null)
@@ -91,6 +116,9 @@ export function AlertsPage() {
 
   const bulkDecide = async (status: 'confirmed_fraud' | 'false_alarm' | 'investigating') => {
     if (selectedIds.length === 0) return
+    if (!requireAuth('Sign in to bulk-update fraud alert dispositions.', () => void bulkDecide(status))) {
+      return
+    }
     setActing(true)
     setError(null)
     setFeedback(null)

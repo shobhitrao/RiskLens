@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ExternalLink, RotateCcw, ScanSearch } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
+import { useRequireAuth } from '@/context/GuestAuthContext'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -61,6 +62,7 @@ const SUSPICIOUS_PRESET: FormState = {
 
 export function AnalyzePage() {
   const navigate = useNavigate()
+  const { requireAuth } = useRequireAuth()
   const resultRef = useRef<HTMLDivElement | null>(null)
   const [form, setForm] = useState<FormState>(NORMAL_PRESET)
   const [result, setResult] = useState<Transaction | null>(null)
@@ -76,8 +78,7 @@ export function AnalyzePage() {
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const submitAnalysis = async () => {
     setError(null)
     setLoading(true)
     try {
@@ -164,7 +165,15 @@ export function AnalyzePage() {
             <CardDescription>Saved as manual check (is_simulated=true)</CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                requireAuth('Sign in to run a live ML fraud analysis.', () => {
+                  void submitAnalysis()
+                })
+              }}
+              className="space-y-4"
+            >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="tx-type">Transaction type</Label>

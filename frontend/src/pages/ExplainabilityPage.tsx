@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { apiFetch } from '@/lib/api'
+import { useAuth } from '@/context/AuthContext'
+import { useDemoData } from '@/context/DemoDataContext'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, Skeleton } from '@/components/ui/form-controls'
 import { ErrorBanner, NoticeBanner, PageHeader, RiskBadge } from '@/components/shared/StatusUI'
@@ -9,6 +11,8 @@ import { formatCurrency } from '@/lib/utils'
 import type { ExplainabilitySummary, Transaction } from '@/types'
 
 export function ExplainabilityPage() {
+  const { isGuest } = useAuth()
+  const { bundle: demoBundle } = useDemoData()
   const [summary, setSummary] = useState<ExplainabilitySummary | null>(null)
   const [selectedId, setSelectedId] = useState<string>('')
   const [detail, setDetail] = useState<Transaction | null>(null)
@@ -16,6 +20,19 @@ export function ExplainabilityPage() {
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    if (isGuest) {
+      const res = demoBundle.explainability
+      setSummary(res)
+      if (res.flagged_samples.length > 0) {
+        setDetail(res.flagged_samples[0])
+        setSelectedId(String(res.flagged_samples[0].id))
+      } else if (res.selectable_transactions.length > 0) {
+        setSelectedId(String(res.selectable_transactions[0].id))
+      }
+      setError(null)
+      setLoading(false)
+      return
+    }
     try {
       setError(null)
       const res = await apiFetch<ExplainabilitySummary>('/dashboard/explainability')
@@ -31,7 +48,7 @@ export function ExplainabilityPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [isGuest, demoBundle.explainability])
 
   useEffect(() => {
     void load()
@@ -40,10 +57,15 @@ export function ExplainabilityPage() {
   useEffect(() => {
     if (!selectedId) return
     if (detail && String(detail.id) === selectedId) return
+    if (isGuest) {
+      const found = demoBundle.transactions.find((t) => String(t.id) === selectedId)
+      if (found) setDetail(found)
+      return
+    }
     void apiFetch<Transaction>(`/transactions/${selectedId}`)
       .then((t) => setDetail(t))
       .catch(() => {})
-  }, [selectedId, detail])
+  }, [selectedId, detail, isGuest, demoBundle.transactions])
 
   if (loading) return <Skeleton className="h-96 w-full" />
   if (error) return <ErrorBanner message={error} onRetry={load} />
