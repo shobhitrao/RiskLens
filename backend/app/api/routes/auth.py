@@ -135,11 +135,13 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
         role="analyst",
+        workspace_id="pending",
         is_active=True,
         last_login_at=datetime.now(UTC),
     )
     db.add(user)
     db.flush()
+    user.workspace_id = f"ws-{user.id}"
     pair = _issue_pair(db, user)
     record_audit(
         db,

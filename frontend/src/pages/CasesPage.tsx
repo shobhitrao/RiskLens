@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowLeft, Briefcase, Download, MessageSquarePlus, Save } from 'lucide-react'
+import { ArrowLeft, Briefcase, ChevronLeft, ChevronRight, Download, MessageSquarePlus, Network, Save, Sparkles } from 'lucide-react'
+import { NetworkModal } from '@/components/shared/NetworkModal'
 import { apiFetch } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
 import { useDemoData } from '@/context/DemoDataContext'
@@ -29,9 +30,26 @@ export function CasesPage() {
   const [cases, setCases] = useState<Paginated<FraudCase> | null>(null)
   const [assignees, setAssignees] = useState<CaseAssignee[]>([])
   const [selectedCase, setSelectedCase] = useState<FraudCase | null>(null)
-  const [statusFilter, setStatusFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'all')
+  const [page, setPage] = useState(Math.max(1, Number(searchParams.get('page') || 1)))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [networkAccountId, setNetworkAccountId] = useState<string | null>(null)
+  const [assistantQuestion, setAssistantQuestion] = useState('')
+  const [assistantLoading, setAssistantLoading] = useState(false)
+  const [assistantResult, setAssistantResult] = useState<{
+    summary: string
+    main_risk_drivers: string[]
+    counter_evidence: string[]
+    suggested_steps: string[]
+    question_answer?: string | null
+  } | null>(null)
+  const [feedbackDecision, setFeedbackDecision] = useState<'confirmed_fraud' | 'false_alarm' | 'uncertain'>('confirmed_fraud')
+  const [feedbackConfidence, setFeedbackConfidence] = useState<'high' | 'medium' | 'low'>('high')
+  const [feedbackReason, setFeedbackReason] = useState('')
+  const [feedbackSaving, setFeedbackSaving] = useState(false)
+  const [feedbackSavedMsg, setFeedbackSavedMsg] = useState<string | null>(null)
+  const reqSeqRef = useRef(0)
 
   const [editStatus, setEditStatus] = useState<CaseStatus>('open')
   const [editPriority, setEditPriority] = useState<CasePriority>('high')
@@ -50,13 +68,19 @@ export function CasesPage() {
   }
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current
+    const pageSize = 50
     if (isGuest) {
       const filtered = statusFilter === 'all' ? demoBundle.cases : demoBundle.cases.filter((c) => c.status === statusFilter)
-      setCases({ items: filtered, total: filtered.length, page: 1, page_size: 50, total_pages: 1 })
+      const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+      const safePage = Math.min(page, totalPages)
+      const items = filtered.slice((safePage - 1) * pageSize, safePage * pageSize)
+      if (seq !== reqSeqRef.current) return
+      setCases({ items, total: filtered.length, page: safePage, page_size: pageSize, total_pages: totalPages })
       setAssignees([{ id: 0, full_name: 'Demo Analyst', email: 'demo@risklens.local', role: 'analyst' }])
-      if (!selectedCase && filtered.length > 0 && window.innerWidth >= 1280) {
-        setSelectedCase(filtered[0])
-        syncForm(filtered[0])
+      if (!selectedCase && items.length > 0 && window.innerWidth >= 1280) {
+        setSelectedCase(items[0])
+        syncForm(items[0])
       }
       setError(null)
       setLoading(false)
@@ -64,12 +88,13 @@ export function CasesPage() {
     }
     try {
       setError(null)
-      const params = new URLSearchParams({ page: '1', page_size: '50' })
+      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
       if (statusFilter !== 'all') params.set('status', statusFilter)
       const [caseRes, assigneeRes] = await Promise.all([
         apiFetch<Paginated<FraudCase>>(`/cases?${params.toString()}`),
         apiFetch<CaseAssignee[]>('/cases/assignees'),
       ])
+      if (seq !== reqSeqRef.current) return
       setCases(caseRes)
       setAssignees(assigneeRes)
 
@@ -82,6 +107,7 @@ export function CasesPage() {
           return
         }
         const single = await apiFetch<FraudCase>(`/cases/${requestedId}`)
+        if (seq !== reqSeqRef.current) return
         setSelectedCase(single)
         syncForm(single)
       } else if (!selectedCase && caseRes.items.length > 0 && window.innerWidth >= 1280) {
@@ -89,11 +115,12 @@ export function CasesPage() {
         syncForm(caseRes.items[0])
       }
     } catch (err) {
+      if (seq !== reqSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Failed to load investigation cases')
     } finally {
-      setLoading(false)
+      if (seq === reqSeqRef.current) setLoading(false)
     }
-  }, [statusFilter, searchParams, isGuest, demoBundle.cases])
+  }, [page, statusFilter, searchParams, isGuest, demoBundle.cases])
 
   useEffect(() => {
     void load()
@@ -173,7 +200,22 @@ export function CasesPage() {
         title="Cases"
         subtitle="Assign investigators, update status, and record notes"
         actions={
-          <Select id="cases-status-filter" aria-label="Filter cases by status" className="h-9 sm:h-8 w-full sm:w-44 text-xs" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <Select
+            id="cases-status-filter"
+            aria-label="Filter cases by status"
+            className="h-9 sm:h-8 w-full sm:w-44 text-xs"
+            value={statusFilter}
+            onChange={(e) => {
+              const v = e.target.value
+              setStatusFilter(v)
+              setPage(1)
+              const next = new URLSearchParams(searchParams)
+              if (v === 'all') next.delete('status')
+              else next.set('status', v)
+              next.delete('page')
+              setSearchParams(next, { replace: true })
+            }}
+          >
             <option value="all">All statuses</option>
             <option value="open">Open</option>
             <option value="investigating">Investigating</option>
@@ -197,6 +239,16 @@ export function CasesPage() {
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           <div className={`${selectedCase ? 'hidden xl:block' : 'block'} xl:col-span-4 space-y-2 xl:max-h-[760px] xl:overflow-y-auto xl:pr-1`}>
+            <div className="flex items-center justify-between px-1 pb-1 text-xs text-muted-foreground font-mono tabular-nums">
+              <span>
+                Showing {(cases.page - 1) * cases.page_size + 1}–{Math.min(cases.page * cases.page_size, cases.total)} of {cases.total}
+              </span>
+              {cases.total_pages > 1 && (
+                <span>
+                  Page {cases.page}/{cases.total_pages}
+                </span>
+              )}
+            </div>
             {cases.items.map((c) => (
               <button
                 key={c.id}
@@ -224,6 +276,41 @@ export function CasesPage() {
                 </div>
               </button>
             ))}
+            {cases.total_pages > 1 && (
+              <div className="flex items-center justify-between pt-2 px-1 text-xs text-muted-foreground">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={cases.page <= 1}
+                  onClick={() => {
+                    const next = Math.max(1, page - 1)
+                    setPage(next)
+                    const p = new URLSearchParams(searchParams)
+                    if (next > 1) p.set('page', String(next))
+                    else p.delete('page')
+                    setSearchParams(p, { replace: true })
+                  }}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={cases.page >= cases.total_pages}
+                  onClick={() => {
+                    const next = Math.min(cases.total_pages, page + 1)
+                    setPage(next)
+                    const p = new URLSearchParams(searchParams)
+                    p.set('page', String(next))
+                    setSearchParams(p, { replace: true })
+                  }}
+                >
+                  Next <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
           </div>
 
           <div className={`${selectedCase ? 'block' : 'hidden xl:block'} xl:col-span-8 space-y-4`}>
@@ -263,6 +350,14 @@ export function CasesPage() {
                         <span className="text-xs text-muted-foreground font-mono">
                           Updated {formatDateTime(selectedCase.updated_at)}
                         </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setNetworkAccountId(selectedCase.transaction.name_orig)}
+                        >
+                          <Network className="h-3.5 w-3.5" strokeWidth={1.5} /> View Network
+                        </Button>
                         <Button
                           type="button"
                           size="sm"
@@ -357,6 +452,170 @@ export function CasesPage() {
                   </CardContent>
                 </Card>
 
+                {/* F03: AI Investigation Assistant */}
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-primary" />
+                      AI Investigation Assistant
+                    </CardTitle>
+                    <CardDescription>
+                      Evidence-linked summary citing transaction SHAP, rules, behavior, geo, and network signals.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        placeholder="Optional question (e.g. Why was this flagged?)"
+                        value={assistantQuestion}
+                        onChange={(e) => setAssistantQuestion(e.target.value)}
+                        className="flex-1 h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={assistantLoading || isGuest}
+                        onClick={async () => {
+                          setAssistantLoading(true)
+                          setError(null)
+                          try {
+                            const res = await apiFetch<{
+                              summary: string
+                              main_risk_drivers: string[]
+                              counter_evidence: string[]
+                              suggested_steps: string[]
+                              question_answer?: string | null
+                            }>(`/intelligence/cases/${selectedCase.id}/assistant`, {
+                              method: 'POST',
+                              body: JSON.stringify({ question: assistantQuestion.trim() || null }),
+                            })
+                            setAssistantResult(res)
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Assistant request failed')
+                          } finally {
+                            setAssistantLoading(false)
+                          }
+                        }}
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {assistantLoading ? 'Analyzing...' : 'Generate summary'}
+                      </Button>
+                    </div>
+                    {isGuest && (
+                      <p className="text-xs text-muted-foreground">Sign in to run the live case investigation assistant.</p>
+                    )}
+                    {assistantResult && (
+                      <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2 text-xs">
+                        <p className="text-foreground font-medium">{assistantResult.summary}</p>
+                        {assistantResult.question_answer && (
+                          <p className="text-primary font-medium">Answer: {assistantResult.question_answer}</p>
+                        )}
+                        <ul className="space-y-1 text-muted-foreground">
+                          {assistantResult.main_risk_drivers.map((d, i) => (
+                            <li key={i}>• {d}</li>
+                          ))}
+                        </ul>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+                          <span className="text-muted-foreground">
+                            Next: {assistantResult.suggested_steps[0] || 'Review case evidence'}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setNoteBody(
+                                `${assistantResult.summary}\n\nKey drivers:\n` +
+                                  assistantResult.main_risk_drivers.map((d) => `- ${d}`).join('\n') +
+                                  `\n\nNext steps:\n` +
+                                  assistantResult.suggested_steps.map((s) => `- ${s}`).join('\n')
+                              )
+                            }
+                          >
+                            Use as draft note
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* F09: Analyst Feedback */}
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Analyst Feedback (Retraining Label)</CardTitle>
+                    <CardDescription>Record structured ground-truth feedback for model evaluation and controlled retraining.</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label htmlFor="fb-decision">Decision</Label>
+                        <Select
+                          id="fb-decision"
+                          value={feedbackDecision}
+                          onChange={(e) => setFeedbackDecision(e.target.value as 'confirmed_fraud' | 'false_alarm' | 'uncertain')}
+                        >
+                          <option value="confirmed_fraud">Confirmed fraud</option>
+                          <option value="false_alarm">False alarm</option>
+                          <option value="uncertain">Uncertain</option>
+                        </Select>
+                      </div>
+                      <div className="space-y-1">
+                        <Label htmlFor="fb-confidence">Confidence</Label>
+                        <Select
+                          id="fb-confidence"
+                          value={feedbackConfidence}
+                          onChange={(e) => setFeedbackConfidence(e.target.value as 'high' | 'medium' | 'low')}
+                        >
+                          <option value="high">High</option>
+                          <option value="medium">Medium</option>
+                          <option value="low">Low</option>
+                        </Select>
+                      </div>
+                    </div>
+                    <Textarea
+                      placeholder="Evidence or reason for label (optional)"
+                      value={feedbackReason}
+                      onChange={(e) => setFeedbackReason(e.target.value)}
+                    />
+                    <div className="flex items-center gap-3">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={feedbackSaving || isGuest}
+                        onClick={() => {
+                          requireAuth('Submit Analyst Feedback', async () => {
+                            setFeedbackSaving(true)
+                            setFeedbackSavedMsg(null)
+                            try {
+                              await apiFetch(`/intelligence/cases/${selectedCase.id}/feedback`, {
+                                method: 'POST',
+                                body: JSON.stringify({
+                                  decision: feedbackDecision,
+                                  confidence: feedbackConfidence,
+                                  reason: feedbackReason.trim() || null,
+                                  evidence_ref: selectedCase.case_ref,
+                                }),
+                              })
+                              setFeedbackSavedMsg('Feedback recorded for future evaluation.')
+                              setFeedbackReason('')
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : 'Failed to record feedback')
+                            } finally {
+                              setFeedbackSaving(false)
+                            }
+                          })
+                        }}
+                      >
+                        {feedbackSaving ? 'Recording...' : 'Submit feedback'}
+                      </Button>
+                      {feedbackSavedMsg && <span className="text-xs text-primary">{feedbackSavedMsg}</span>}
+                    </div>
+                  </CardContent>
+                </Card>
+
                 <Card>
                   <CardHeader>
                     <CardTitle>Notes ({selectedCase.notes.length})</CardTitle>
@@ -402,6 +661,8 @@ export function CasesPage() {
           </div>
         </div>
       )}
+
+      <NetworkModal accountId={networkAccountId} onClose={() => setNetworkAccountId(null)} />
     </div>
   )
 }

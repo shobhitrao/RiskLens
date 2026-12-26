@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { FlaskConical, Moon, Plus, Save, Sun, Trash2 } from 'lucide-react'
+import { DollarSign, FlaskConical, KeyRound, Moon, Plus, Save, Sun, Trash2, Webhook } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
 import { useDemoData } from '@/context/DemoDataContext'
@@ -48,6 +48,22 @@ export function SettingsPage() {
   const [medThr, setMedThr] = useState('35')
   const [highThr, setHighThr] = useState('70')
   const [mlWeightPct, setMlWeightPct] = useState('65')
+  const [costPerReview, setCostPerReview] = useState('150')
+  const [falseAlertFriction, setFalseAlertFriction] = useState('75')
+  const [lossFraction, setLossFraction] = useState('0.85')
+  const [finImpact, setFinImpact] = useState<{
+    evaluated_records: number
+    baseline: { total_estimated_cost: number; review_volume: number }
+    proposed: { total_estimated_cost: number; review_volume: number }
+    estimated_savings: number
+  } | null>(null)
+  const [finBusy, setFinBusy] = useState(false)
+  const [apiKeys, setApiKeys] = useState<Array<{ id: number; name: string; key_prefix: string; is_active: boolean }>>([])
+  const [newKeyName, setNewKeyName] = useState('')
+  const [createdRawKey, setCreatedRawKey] = useState<string | null>(null)
+  const [webhooks, setWebhooks] = useState<Array<{ id: number; name: string; url: string; events: string[] }>>([])
+  const [newWebhookName, setNewWebhookName] = useState('')
+  const [newWebhookUrl, setNewWebhookUrl] = useState('https://example.com/risklens-webhook')
   const [mlThrOverride, setMlThrOverride] = useState('')
   const [autoCase, setAutoCase] = useState(true)
   const [autoFlagMl, setAutoFlagMl] = useState(true)
@@ -523,6 +539,207 @@ export function SettingsPage() {
               ))}
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      {/* F08: Financial Impact Analysis */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <DollarSign className="h-4 w-4 text-primary" />
+            Financial Impact Analysis
+          </CardTitle>
+          <CardDescription>
+            Estimate baseline vs proposed review cost, false-alert friction, and missed fraud savings using current policy sliders.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1">
+              <Label htmlFor="fin-cost-review">Cost per review (INR)</Label>
+              <Input id="fin-cost-review" type="number" value={costPerReview} onChange={(e) => setCostPerReview(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="fin-friction">False alert friction (INR)</Label>
+              <Input id="fin-friction" type="number" value={falseAlertFriction} onChange={(e) => setFalseAlertFriction(e.target.value)} />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="fin-loss-frac">Loss fraction (0-1)</Label>
+              <Input id="fin-loss-frac" type="number" step="0.05" min="0" max="1" value={lossFraction} onChange={(e) => setLossFraction(e.target.value)} />
+            </div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={finBusy || isGuest}
+            onClick={async () => {
+              setFinBusy(true)
+              setError(null)
+              try {
+                const res = await apiFetch<{
+                  evaluated_records: number
+                  baseline: { total_estimated_cost: number; review_volume: number }
+                  proposed: { total_estimated_cost: number; review_volume: number }
+                  estimated_savings: number
+                }>('/intelligence/financial-impact', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    medium_risk_threshold: Number(medThr),
+                    high_risk_threshold: Number(highThr),
+                    ml_weight: Number(mlWeightPct) / 100,
+                    cost_per_review: Number(costPerReview),
+                    false_alert_friction: Number(falseAlertFriction),
+                    loss_fraction: Number(lossFraction),
+                  }),
+                })
+                setFinImpact(res)
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Failed to calculate financial impact')
+              } finally {
+                setFinBusy(false)
+              }
+            }}
+          >
+            {finBusy ? 'Calculating...' : 'Run Financial Impact'}
+          </Button>
+          {finImpact && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-lg border border-border p-3">
+                <div className="text-muted-foreground">Baseline Total Cost ({finImpact.baseline.review_volume} reviews)</div>
+                <div className="font-mono text-sm font-semibold mt-1">INR {finImpact.baseline.total_estimated_cost.toLocaleString()}</div>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <div className="text-muted-foreground">Proposed Total Cost ({finImpact.proposed.review_volume} reviews)</div>
+                <div className="font-mono text-sm font-semibold mt-1">INR {finImpact.proposed.total_estimated_cost.toLocaleString()}</div>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <div className="text-muted-foreground">Estimated Net Savings ({finImpact.evaluated_records} txns)</div>
+                <div className={`font-mono text-sm font-semibold mt-1 ${finImpact.estimated_savings >= 0 ? 'text-primary' : 'text-danger'}`}>
+                  INR {finImpact.estimated_savings.toLocaleString()}
+                </div>
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* F11: Sandbox API Keys & Webhooks */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-primary" />
+            Sandbox API Keys & Signed Webhooks
+          </CardTitle>
+          <CardDescription>
+            Generate workspace-scoped sandbox API keys (`X-RiskLens-Key`) and register HMAC-SHA256 webhook receivers.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {!isGuest && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  try {
+                    const [k, w] = await Promise.all([
+                      apiFetch<Array<{ id: number; name: string; key_prefix: string; is_active: boolean }>>('/sandbox/api-keys'),
+                      apiFetch<Array<{ id: number; name: string; url: string; events: string[] }>>('/sandbox/webhooks'),
+                    ])
+                    setApiKeys(k)
+                    setWebhooks(w)
+                  } catch {
+                    // ignore
+                  }
+                }}
+              >
+                Load Sandbox Config
+              </Button>
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-foreground">Create Sandbox API Key</div>
+              <div className="flex gap-2">
+                <Input placeholder="Key label (e.g. CI Runner)" value={newKeyName} onChange={(e) => setNewKeyName(e.target.value)} />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isGuest || !newKeyName.trim()}
+                  onClick={() => {
+                    requireAuth('Create Sandbox API Key', async () => {
+                      const res = await apiFetch<{ id: number; name: string; key_prefix: string; api_key: string }>('/sandbox/api-keys', {
+                        method: 'POST',
+                        body: JSON.stringify({ name: newKeyName.trim() }),
+                      })
+                      setCreatedRawKey(res.api_key)
+                      setNewKeyName('')
+                      setApiKeys((prev) => [{ id: res.id, name: res.name, key_prefix: res.key_prefix, is_active: true }, ...prev])
+                    })
+                  }}
+                >
+                  Generate
+                </Button>
+              </div>
+              {createdRawKey && (
+                <div className="rounded-lg border border-primary/40 bg-primary/5 p-2 text-[11px] font-mono break-all">
+                  Copy key once: {createdRawKey}
+                </div>
+              )}
+              {apiKeys.length > 0 && (
+                <ul className="space-y-1 text-xs">
+                  {apiKeys.map((k) => (
+                    <li key={k.id} className="flex justify-between border border-border rounded px-2 py-1 font-mono">
+                      <span>{k.name}</span>
+                      <span className="text-muted-foreground">{k.key_prefix}...</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-foreground flex items-center gap-1.5">
+                <Webhook className="h-3.5 w-3.5" /> Register Test Webhook
+              </div>
+              <div className="space-y-2">
+                <Input placeholder="Webhook name" value={newWebhookName} onChange={(e) => setNewWebhookName(e.target.value)} />
+                <div className="flex gap-2">
+                  <Input placeholder="https://..." value={newWebhookUrl} onChange={(e) => setNewWebhookUrl(e.target.value)} />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isGuest || !newWebhookName.trim() || !newWebhookUrl.trim()}
+                    onClick={() => {
+                      requireAuth('Register Webhook', async () => {
+                        const res = await apiFetch<{ id: number; name: string; url: string; events: string[] }>('/sandbox/webhooks', {
+                          method: 'POST',
+                          body: JSON.stringify({ name: newWebhookName.trim(), url: newWebhookUrl.trim(), events: ['fraud_alert', 'case_opened'] }),
+                        })
+                        setNewWebhookName('')
+                        setWebhooks((prev) => [res, ...prev])
+                        showSavedToast('Webhook registered')
+                      })
+                    }}
+                  >
+                    Add
+                  </Button>
+                </div>
+              </div>
+              {webhooks.length > 0 && (
+                <ul className="space-y-1 text-xs">
+                  {webhooks.map((w) => (
+                    <li key={w.id} className="border border-border rounded px-2 py-1">
+                      <div className="font-medium">{w.name}</div>
+                      <div className="font-mono text-[11px] text-muted-foreground truncate">{w.url}</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
         </CardContent>
       </Card>
     </div>

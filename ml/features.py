@@ -29,6 +29,27 @@ PAYSIM_REQUIRED_COLUMNS = (
     "oldbalanceDest",
 )
 
+PRE_PAYMENT_FEATURE_COLUMNS: list[str] = [
+    "amount",
+    "log_amount",
+    "hour_of_day",
+    "day_index",
+    "is_night",
+    "oldbalanceOrg",
+    "oldbalanceDest",
+    "amount_to_orig_ratio",
+    "exceeds_orig_balance",
+    "is_orig_zero_before",
+    "is_dest_zero_before",
+    "dest_is_merchant",
+    "is_high_risk_type",
+    "type_PAYMENT",
+    "type_TRANSFER",
+    "type_CASH_OUT",
+    "type_DEBIT",
+    "type_CASH_IN",
+]
+
 FEATURE_COLUMNS: list[str] = [
     "amount",
     "log_amount",
@@ -67,6 +88,8 @@ FEATURE_LABELS: dict[str, str] = {
     "oldbalanceDest": "Destination Balance Before",
     "newbalanceDest": "Destination Balance After",
     "amount_to_orig_ratio": "Amount / Origin Balance Ratio",
+    "exceeds_orig_balance": "Amount Exceeds Origin Balance",
+    "is_orig_zero_before": "Origin Zero Balance Before",
     "orig_balance_diff": "Origin Balance Change",
     "dest_balance_diff": "Destination Balance Change",
     "error_balance_orig": "Origin Ledger Discrepancy",
@@ -207,6 +230,73 @@ def build_feature_frame(df: pd.DataFrame) -> pd.DataFrame:
         features[f"type_{known_type}"] = (tx_type == known_type).astype(np.float64)
 
     return features[FEATURE_COLUMNS].replace([np.inf, -np.inf], 0.0).fillna(0.0)
+
+
+def has_observed_post_balances(record: dict[str, Any]) -> bool:
+    """Return True only when both post-payment ledger balances were explicitly observed."""
+    return record.get("newbalanceOrig") is not None and record.get("newbalanceDest") is not None
+
+
+def build_pre_payment_feature_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Transform a PaySim-schema DataFrame using ONLY inputs available before authorization.
+
+    Strictly excludes `newbalanceOrig`, `newbalanceDest`, `orig_balance_diff`,
+    `dest_balance_diff`, `error_balance_orig`, `error_balance_dest`,
+    `is_orig_drained`, `is_dest_zero_after`, `isFlaggedFraud`, `isFraud`, and raw IDs.
+    """
+    missing = [col for col in PAYSIM_REQUIRED_COLUMNS if col not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required PaySim feature columns: {missing}")
+
+    work = df.copy()
+    tx_type = work["type"].astype(str).str.upper().str.strip()
+    step = pd.to_numeric(work["step"], errors="coerce").fillna(1).astype(np.int64)
+    amount = pd.to_numeric(work["amount"], errors="coerce").fillna(0.0).clip(lower=0.0)
+    old_org = pd.to_numeric(work["oldbalanceOrg"], errors="coerce").fillna(0.0).clip(lower=0.0)
+    old_dest = pd.to_numeric(work["oldbalanceDest"], errors="coerce").fillna(0.0).clip(lower=0.0)
+
+    if "nameDest" in work.columns:
+        dest_is_merchant = work["nameDest"].astype(str).str.upper().str.startswith("M").astype(np.float64)
+    else:
+        dest_is_merchant = pd.Series(np.zeros(len(work), dtype=np.float64), index=work.index)
+
+    hour_of_day = (step % 24).astype(np.float64)
+    day_index = (step // 24).astype(np.float64)
+    is_night = ((hour_of_day >= 0) & (hour_of_day <= 5)).astype(np.float64)
+    is_outflow = tx_type != "CASH_IN"
+
+    features = pd.DataFrame(index=work.index)
+    features["amount"] = amount.astype(np.float64)
+    features["log_amount"] = np.log1p(amount.astype(np.float64))
+    features["hour_of_day"] = hour_of_day
+    features["day_index"] = day_index
+    features["is_night"] = is_night
+    features["oldbalanceOrg"] = old_org.astype(np.float64)
+    features["oldbalanceDest"] = old_dest.astype(np.float64)
+    features["amount_to_orig_ratio"] = (amount / (old_org + 1.0)).clip(upper=1000.0).astype(np.float64)
+    features["exceeds_orig_balance"] = (is_outflow & (amount > old_org + 0.01)).astype(np.float64)
+    features["is_orig_zero_before"] = ((old_org <= 0.01) & (amount > 0.0)).astype(np.float64)
+    features["is_dest_zero_before"] = ((old_dest <= 0.01) & (amount > 0.0) & (dest_is_merchant < 0.5)).astype(np.float64)
+    features["dest_is_merchant"] = dest_is_merchant
+    features["is_high_risk_type"] = tx_type.isin(HIGH_RISK_TYPES).astype(np.float64)
+
+    for known_type in PAYSIM_TYPES:
+        features[f"type_{known_type}"] = (tx_type == known_type).astype(np.float64)
+
+    return features[PRE_PAYMENT_FEATURE_COLUMNS].replace([np.inf, -np.inf], 0.0).fillna(0.0)
+
+
+def build_pre_payment_single_row(record: dict[str, Any]) -> pd.DataFrame:
+    """Build a 1-row pre-payment feature matrix (ignores any post-payment fields)."""
+    row = {
+        "step": int(record.get("step", 1)),
+        "type": str(record.get("type", "PAYMENT")).upper(),
+        "amount": float(record.get("amount", 0.0)),
+        "oldbalanceOrg": float(record.get("oldbalanceOrg", 0.0)),
+        "oldbalanceDest": float(record.get("oldbalanceDest", 0.0)),
+        "nameDest": str(record.get("nameDest", "C000000000")),
+    }
+    return build_pre_payment_feature_frame(pd.DataFrame([row]))
 
 
 def build_single_feature_row(record: dict[str, Any]) -> pd.DataFrame:

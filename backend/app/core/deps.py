@@ -27,6 +27,7 @@ def build_ephemeral_demo_user(demo_sid: str | None = None) -> User:
         full_name=DEMO_USER_NAME,
         password_hash="",
         role="demo",
+        workspace_id="public_preview",
         is_active=True,
         created_at=datetime.now(UTC),
     )
@@ -36,6 +37,19 @@ def build_ephemeral_demo_user(demo_sid: str | None = None) -> User:
 
 def get_demo_sid(user: User) -> str:
     return str(getattr(user, "_demo_sid", "guest"))
+
+
+def is_demo_user(user: User) -> bool:
+    return user.role == "demo"
+
+
+def workspace_scope_filter(model_cls, user: User):
+    """Enforce strict workspace & public-preview isolation on ORM queries."""
+    if is_demo_user(user):
+        if hasattr(model_cls, "visibility"):
+            return model_cls.visibility == "public_preview"
+        return model_cls.workspace_id == "__public_preview__"
+    return model_cls.workspace_id == user.workspace_id
 
 bearer_scheme = HTTPBearer(auto_error=False)
 

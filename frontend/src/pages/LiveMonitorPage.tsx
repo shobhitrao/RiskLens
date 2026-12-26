@@ -243,42 +243,49 @@ export function LiveMonitorPage() {
                 <div className="hidden md:block overflow-hidden rounded-lg border border-border">
                   <div className="overflow-x-auto max-h-[480px] overflow-y-auto">
                     <table className="w-full text-xs">
-                      <thead className="sticky top-0 z-10 bg-card border-b border-border text-left text-muted-foreground">
+                      <thead className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm border-b border-border text-left text-muted-foreground">
                       <tr>
-                        <th className="py-2 pr-3 font-medium">Reference</th>
-                        <th className="py-2 pr-3 font-medium">Type</th>
-                        <th className="py-2 pr-3 font-medium text-right">Amount</th>
-                        <th className="py-2 pr-3 font-medium">City / device</th>
-                        <th className="py-2 pr-3 font-medium text-right">ML prob</th>
-                        <th className="py-2 pr-3 font-medium text-right">Score</th>
-                        <th className="py-2 font-medium text-right">Risk</th>
+                        <th className="py-2.5 pl-4 pr-3 font-medium whitespace-nowrap">Reference</th>
+                        <th className="py-2.5 px-3 font-medium whitespace-nowrap">Type</th>
+                        <th className="py-2.5 px-3 font-medium text-right whitespace-nowrap">Amount</th>
+                        <th className="py-2.5 pl-5 pr-3 font-medium whitespace-nowrap">City / device</th>
+                        <th className="py-2.5 px-3 font-medium text-right whitespace-nowrap">ML prob</th>
+                        <th className="py-2.5 px-3 font-medium text-right whitespace-nowrap">Score</th>
+                        <th className="py-2.5 pl-3 pr-4 font-medium text-right whitespace-nowrap">Risk</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
                       {displayedTxns.map((txn) => (
                         <tr
                           key={txn.txn_ref}
+                          tabIndex={0}
                           onClick={() => setSelectedTxn(txn)}
-                          className="rl-row-in cursor-pointer hover:bg-secondary/60 transition-colors duration-150 ease-ui"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              setSelectedTxn(txn)
+                            }
+                          }}
+                          className="rl-row-in cursor-pointer hover:bg-secondary/60 focus-visible:outline-none focus-visible:bg-secondary/60 transition-colors duration-150 ease-ui"
                         >
-                          <td className="py-2.5 pr-3">
+                          <td className="py-2.5 pl-4 pr-3">
                             <div className="font-mono font-medium whitespace-nowrap">{txn.txn_ref}</div>
                             <SourceBadge source={txn.source} isSimulated={txn.is_simulated} />
                           </td>
-                          <td className="py-2.5 pr-3 font-mono text-muted-foreground whitespace-nowrap">{txn.tx_type}</td>
-                          <td className="py-2.5 pr-3 font-mono tabular-nums text-right whitespace-nowrap">
+                          <td className="py-2.5 px-3 font-mono text-muted-foreground whitespace-nowrap">{txn.tx_type}</td>
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-right whitespace-nowrap">
                             {formatCurrency(txn.amount, txn.currency)}
                           </td>
-                          <td className="py-2.5 pr-3 text-muted-foreground">
+                          <td className="py-2.5 pl-5 pr-3 text-muted-foreground whitespace-nowrap">
                             {txn.location ?? '—'} · {txn.device_type ?? '—'}
                           </td>
-                          <td className="py-2.5 pr-3 font-mono tabular-nums text-right">
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-right whitespace-nowrap">
                             {formatPct(txn.ml_probability, 1)}
                           </td>
-                          <td className="py-2.5 pr-3 font-mono tabular-nums font-medium text-right">
+                          <td className="py-2.5 px-3 font-mono tabular-nums font-medium text-right whitespace-nowrap">
                             {txn.combined_score.toFixed(1)}
                           </td>
-                          <td className="py-2.5 text-right"><RiskBadge level={txn.risk_level} /></td>
+                          <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap"><RiskBadge level={txn.risk_level} /></td>
                         </tr>
                       ))}
                     </tbody>

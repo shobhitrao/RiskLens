@@ -15,6 +15,7 @@ from app.models.ml_model import MLModelRecord
 from app.models.rule import FraudRule
 from app.models.transaction import Transaction
 from app.schemas.platform import FraudRuleResponse, MLModelResponse
+from app.services.intelligence import build_entity_network
 from app.services.scoring import get_active_model, get_risk_settings
 from app.services.serializers import serialize_case, serialize_transaction
 
@@ -25,8 +26,8 @@ router = APIRouter(prefix="/preview", tags=["Guest Preview"])
 def get_preview_bundle(request: Request, db: Session = Depends(get_db)) -> dict:
     enforce_rate_limit(request, scope="guest_preview", max_requests=60)
 
-    # Strictly filter to simulated transactions only (never real user records)
-    sim_filter = Transaction.is_simulated.is_(True)
+    # Strictly filter to curated public_preview records only (never expose private user records)
+    sim_filter = Transaction.visibility == "public_preview"
 
     total_txns = int(db.scalar(select(func.count(Transaction.id)).where(sim_filter)) or 0)
     flagged_txns = int(
@@ -73,7 +74,7 @@ def get_preview_bundle(request: Request, db: Session = Depends(get_db)) -> dict:
             .options(
                 joinedload(FraudCase.transaction).joinedload(Transaction.fraud_case),
             )
-            .where(Transaction.is_simulated.is_(True))
+            .where(Transaction.visibility == "public_preview")
             .order_by(desc(FraudCase.created_at), desc(FraudCase.id))
             .limit(30)
         )
@@ -299,3 +300,15 @@ def get_preview_bundle(request: Request, db: Session = Depends(get_db)) -> dict:
         },
         "rules": [FraudRuleResponse.model_validate(r).model_dump(mode="json") for r in rules],
     }
+
+
+@router.get("/network/{account_id}", summary="Public read-only entity network for curated preview transactions")
+def get_preview_network(account_id: str, request: Request, db: Session = Depends(get_db)) -> dict:
+    enforce_rate_limit(request, scope="guest_preview_network", max_requests=60)
+    return build_entity_network(
+        db,
+        seed_account=account_id,
+        workspace_id="default",
+        visibility_filter="public_preview",
+        max_hops=2,
+    )

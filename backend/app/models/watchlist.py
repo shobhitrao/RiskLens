@@ -16,9 +16,12 @@ def utcnow() -> datetime:
 
 class WatchlistEntry(Base):
     __tablename__ = "watchlist_entries"
-    __table_args__ = (UniqueConstraint("entity_type", "match_value", name="uq_watchlist_entity_match"),)
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "entity_type", "match_value", name="uq_watchlist_ws_entity_match"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
     # account | merchant | location
     entity_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
     match_value: Mapped[str] = mapped_column(String(160), nullable=False, index=True)

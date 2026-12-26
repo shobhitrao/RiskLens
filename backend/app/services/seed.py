@@ -106,17 +106,68 @@ def seed_database(db: Session) -> None:
         if tx_count == 0:
             base_time = datetime.now(UTC) - timedelta(hours=len(STARTER_TRANSACTIONS))
             for idx, item in enumerate(STARTER_TRANSACTIONS):
+                txn_time = base_time + timedelta(minutes=idx * 45)
                 txn = score_and_persist_transaction(
                     db,
                     item,
                     source="simulated",
                     is_simulated=True,
+                    workspace_id="default",
+                    visibility="public_preview",
+                    event_time=txn_time,
                     actual_label=item.get("actual_label"),
                     commit=False,
                 )
-                txn.created_at = base_time + timedelta(minutes=idx * 45)
+                txn.created_at = txn_time
                 if txn.fraud_case:
                     txn.fraud_case.created_at = txn.created_at
+
+            # Deterministic F01 Fraud Ring example: A101, A102, A103 -> B204 -> cash-out ₹28,000 in 8 minutes (93.3%)
+            ring_base = datetime.now(UTC).replace(hour=10, minute=0, second=0, microsecond=0) - timedelta(days=1)
+            ring_events = [
+                ("TXN-RING-1", "TRANSFER", 12000.0, "A101", "B204", 15000.0, 3000.0, 0.0, 12000.0, 0, "DEV-RING-1"),
+                ("TXN-RING-2", "TRANSFER", 10000.0, "A102", "B204", 14000.0, 4000.0, 12000.0, 22000.0, 2, "DEV-RING-2"),
+                ("TXN-RING-3", "TRANSFER", 8000.0, "A103", "B204", 12000.0, 4000.0, 22000.0, 30000.0, 4, "DEV-RING-1"),
+                ("TXN-RING-4", "CASH_OUT", 28000.0, "B204", "C-MULE-OUT", 30000.0, 2000.0, 0.0, 0.0, 8, "DEV-RING-MULE"),
+                # Legitimate busy shop comparison (high fan-in without cash-out drain)
+                ("TXN-SHOP-1", "PAYMENT", 1200.0, "C-SHOP-1", "M-SHOP-901", 25000.0, 23800.0, 0.0, 0.0, 10, "DEV-SHOP-1"),
+                ("TXN-SHOP-2", "PAYMENT", 950.0, "C-SHOP-2", "M-SHOP-901", 18000.0, 17050.0, 0.0, 0.0, 12, "DEV-SHOP-2"),
+                ("TXN-SHOP-3", "PAYMENT", 1450.0, "C-SHOP-3", "M-SHOP-901", 32000.0, 30550.0, 0.0, 0.0, 15, "DEV-SHOP-3"),
+            ]
+            for ref, ttype, amt, orig, dest, oo, no, od, nd, mins, dev in ring_events:
+                ev_t = ring_base + timedelta(minutes=mins)
+                txn = score_and_persist_transaction(
+                    db,
+                    {
+                        "txn_ref": ref,
+                        "step": 10,
+                        "hour_of_day": 10,
+                        "type": ttype,
+                        "amount": amt,
+                        "nameOrig": orig,
+                        "oldbalanceOrg": oo,
+                        "newbalanceOrig": no,
+                        "nameDest": dest,
+                        "oldbalanceDest": od,
+                        "newbalanceDest": nd,
+                        "location": "Delhi",
+                        "usual_location": "Delhi",
+                        "device_type": "unknown" if ref.startswith("TXN-RING-4") else "recognized",
+                        "device_id": dev,
+                        "merchant_familiarity": "unfamiliar" if ref.startswith("TXN-RING") else "regular",
+                        "merchant_name": "Mule Cash-Out" if ref == "TXN-RING-4" else ("Busy Corner Mart" if ref.startswith("TXN-SHOP") else "P2P Transfer"),
+                    },
+                    source="simulated",
+                    is_simulated=True,
+                    workspace_id="default",
+                    visibility="public_preview",
+                    event_time=ev_t,
+                    actual_label=1 if ref == "TXN-RING-4" else 0,
+                    commit=False,
+                )
+                txn.created_at = ev_t
+                if txn.fraud_case:
+                    txn.fraud_case.created_at = ev_t
             record_audit(
                 db,
                 action="system.seed",

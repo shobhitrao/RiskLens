@@ -61,6 +61,9 @@ export function LiveStreamProvider({ children }: { children: React.ReactNode }) 
     if (!isAuthenticated) {
       setConnectionStatus('disconnected')
       setStreamStatus(DEFAULT_STATUS)
+      setLiveTransactions([])
+      setLiveAlerts([])
+      setUnreadAlertsCount(0)
       return
     }
 

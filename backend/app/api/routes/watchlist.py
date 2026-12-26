@@ -9,7 +9,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.deps import get_client_ip, get_current_user, require_roles
+from app.core.deps import get_client_ip, get_current_user, require_roles, workspace_scope_filter
 from app.models.user import User
 from app.models.watchlist import WatchlistEntry
 from app.schemas.platform import (
@@ -26,10 +26,14 @@ router = APIRouter(prefix="/watchlist", tags=["Watchlist"])
 def list_watchlist(
     list_type: str | None = Query(default=None),
     entity_type: str | None = Query(default=None),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[WatchlistEntryResponse]:
-    stmt = select(WatchlistEntry).order_by(desc(WatchlistEntry.created_at), desc(WatchlistEntry.id))
+    stmt = (
+        select(WatchlistEntry)
+        .where(workspace_scope_filter(WatchlistEntry, current_user))
+        .order_by(desc(WatchlistEntry.created_at), desc(WatchlistEntry.id))
+    )
     if list_type and list_type != "all":
         stmt = stmt.where(WatchlistEntry.list_type == list_type.lower())
     if entity_type and entity_type != "all":
@@ -65,6 +69,7 @@ def upsert_watchlist_entry(
 
     existing = db.scalar(
         select(WatchlistEntry).where(
+            WatchlistEntry.workspace_id == current_user.workspace_id,
             WatchlistEntry.entity_type == payload.entity_type,
             WatchlistEntry.match_value == normalized,
         )
@@ -78,6 +83,7 @@ def upsert_watchlist_entry(
         action = "watchlist.updated"
     else:
         entry = WatchlistEntry(
+            workspace_id=current_user.workspace_id,
             entity_type=payload.entity_type,
             match_value=normalized,
             display_value=display,
@@ -113,7 +119,12 @@ def update_watchlist_entry(
     admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ) -> WatchlistEntryResponse:
-    entry = db.get(WatchlistEntry, entry_id)
+    entry = db.scalar(
+        select(WatchlistEntry).where(
+            WatchlistEntry.id == entry_id,
+            WatchlistEntry.workspace_id == admin.workspace_id,
+        )
+    )
     if entry is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Watchlist entry not found")
 
@@ -146,7 +157,12 @@ def delete_watchlist_entry(
     admin: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ) -> None:
-    entry = db.get(WatchlistEntry, entry_id)
+    entry = db.scalar(
+        select(WatchlistEntry).where(
+            WatchlistEntry.id == entry_id,
+            WatchlistEntry.workspace_id == admin.workspace_id,
+        )
+    )
     if entry is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Watchlist entry not found")
 

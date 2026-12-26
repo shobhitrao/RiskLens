@@ -28,5 +28,7 @@ class BatchJob(Base):
     low_risk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     avg_score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
+    file_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     uploaded_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

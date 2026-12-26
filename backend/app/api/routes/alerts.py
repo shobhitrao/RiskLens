@@ -10,7 +10,7 @@ from sqlalchemy import desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
-from app.core.deps import get_client_ip, get_current_user
+from app.core.deps import get_client_ip, get_current_user, workspace_scope_filter
 from app.models.case import CaseNote, FraudCase
 from app.models.transaction import Transaction
 from app.models.user import User
@@ -23,7 +23,8 @@ from app.schemas.transactions import (
     PaginatedCasesResponse,
 )
 from app.services.audit_service import record_audit
-from app.services.serializers import serialize_case
+from app.services.scoring import _new_ref
+from app.services.serializers import serialize_case, serialize_transaction
 
 router = APIRouter(tags=["Alerts & Cases"])
 
@@ -40,9 +41,10 @@ def _load_case(db: Session, case_id: int) -> FraudCase | None:
     )
 
 
-def _list_cases_query(
+def _list_alerts_query(
     db: Session,
     *,
+    current_user: User,
     status_filter: str | None,
     priority_filter: str | None,
     risk_level: str | None,
@@ -50,6 +52,107 @@ def _list_cases_query(
     page: int,
     page_size: int,
 ) -> PaginatedCasesResponse:
+    scope_cond = workspace_scope_filter(Transaction, current_user)
+    stmt = (
+        select(Transaction)
+        .outerjoin(FraudCase, FraudCase.transaction_id == Transaction.id)
+        .options(
+            joinedload(Transaction.fraud_case).joinedload(FraudCase.assigned_to),
+            joinedload(Transaction.fraud_case).joinedload(FraudCase.notes).joinedload(CaseNote.author),
+        )
+        .where(scope_cond, Transaction.is_flagged.is_(True))
+    )
+    count_stmt = (
+        select(func.count(Transaction.id))
+        .outerjoin(FraudCase, FraudCase.transaction_id == Transaction.id)
+        .where(scope_cond, Transaction.is_flagged.is_(True))
+    )
+
+    filters = []
+    if status_filter and status_filter != "all":
+        sf = status_filter.lower()
+        if sf == "open":
+            filters.append(or_(FraudCase.status == "open", FraudCase.id.is_(None)))
+        else:
+            filters.append(FraudCase.status == sf)
+    if priority_filter and priority_filter != "all":
+        filters.append(FraudCase.priority == priority_filter.lower())
+    if risk_level and risk_level != "all":
+        filters.append(Transaction.risk_level == risk_level.lower())
+    if search:
+        term = f"%{search.strip()}%"
+        filters.append(
+            or_(
+                FraudCase.case_ref.ilike(term),
+                Transaction.txn_ref.ilike(term),
+                Transaction.location.ilike(term),
+                Transaction.merchant_name.ilike(term),
+            )
+        )
+
+    for f in filters:
+        stmt = stmt.where(f)
+        count_stmt = count_stmt.where(f)
+
+    total = int(db.scalar(count_stmt) or 0)
+    rows = (
+        db.scalars(
+            stmt.order_by(desc(Transaction.created_at), desc(Transaction.id))
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        .unique()
+        .all()
+    )
+
+    items = []
+    for txn in rows:
+        if txn.fraud_case is not None:
+            items.append(CaseResponse.model_validate(serialize_case(txn.fraud_case)))
+        else:
+            prio = "critical" if txn.combined_score >= 85 else ("high" if txn.risk_level == "high" else "medium")
+            ts = txn.created_at.isoformat() if txn.created_at else datetime.now(UTC).isoformat()
+            items.append(
+                CaseResponse.model_validate(
+                    {
+                        "id": 0,
+                        "case_ref": f"ALERT-{txn.txn_ref}",
+                        "transaction_id": txn.id,
+                        "status": "open",
+                        "priority": prio,
+                        "assigned_to_id": None,
+                        "assigned_to_name": None,
+                        "resolution_summary": None,
+                        "resolved_at": None,
+                        "created_at": ts,
+                        "updated_at": ts,
+                        "transaction": serialize_transaction(txn),
+                        "notes": [],
+                    }
+                )
+            )
+
+    return PaginatedCasesResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=max(1, math.ceil(total / page_size)),
+    )
+
+
+def _list_cases_query(
+    db: Session,
+    *,
+    current_user: User,
+    status_filter: str | None,
+    priority_filter: str | None,
+    risk_level: str | None,
+    search: str | None,
+    page: int,
+    page_size: int,
+) -> PaginatedCasesResponse:
+    scope_cond = workspace_scope_filter(Transaction, current_user)
     stmt = (
         select(FraudCase)
         .join(FraudCase.transaction)
@@ -58,8 +161,9 @@ def _list_cases_query(
             joinedload(FraudCase.assigned_to),
             joinedload(FraudCase.notes).joinedload(CaseNote.author),
         )
+        .where(scope_cond)
     )
-    count_stmt = select(func.count(FraudCase.id)).join(FraudCase.transaction)
+    count_stmt = select(func.count(FraudCase.id)).join(FraudCase.transaction).where(scope_cond)
 
     filters = []
     if status_filter and status_filter != "all":
@@ -102,7 +206,7 @@ def _list_cases_query(
     )
 
 
-@router.get("/alerts", response_model=PaginatedCasesResponse, summary="List fraud alert queue (flagged cases)")
+@router.get("/alerts", response_model=PaginatedCasesResponse, summary="List fraud alert queue (flagged transactions, with or without an opened case)")
 def list_alerts(
     status: str | None = Query(default=None),
     priority: str | None = Query(default=None),
@@ -110,11 +214,12 @@ def list_alerts(
     search: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaginatedCasesResponse:
-    return _list_cases_query(
+    return _list_alerts_query(
         db,
+        current_user=current_user,
         status_filter=status,
         priority_filter=priority,
         risk_level=risk_level,
@@ -122,6 +227,71 @@ def list_alerts(
         page=page,
         page_size=page_size,
     )
+
+
+@router.post("/alerts/{txn_id}/open-case", response_model=CaseResponse, status_code=status.HTTP_201_CREATED, summary="Manually open an investigation case for a flagged transaction (idempotent)")
+def open_case_for_alert(
+    txn_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CaseResponse:
+    txn = db.scalar(
+        select(Transaction)
+        .options(joinedload(Transaction.fraud_case))
+        .where(Transaction.id == txn_id, workspace_scope_filter(Transaction, current_user))
+    )
+    if txn is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found")
+
+    if current_user.role == "demo":
+        prio = "critical" if txn.combined_score >= 85 else ("high" if txn.risk_level == "high" else "medium")
+        ts = datetime.now(UTC).isoformat()
+        return CaseResponse.model_validate(
+            {
+                "id": 0,
+                "case_ref": f"DEMO-CASE-{txn.txn_ref}",
+                "transaction_id": txn.id,
+                "status": "open",
+                "priority": prio,
+                "assigned_to_id": None,
+                "assigned_to_name": None,
+                "resolution_summary": None,
+                "resolved_at": None,
+                "created_at": ts,
+                "updated_at": ts,
+                "transaction": serialize_transaction(txn),
+                "notes": [],
+            }
+        )
+
+    existing = db.scalar(select(FraudCase).where(FraudCase.transaction_id == txn.id))
+    if existing is not None:
+        loaded = _load_case(db, existing.id)
+        return CaseResponse.model_validate(serialize_case(loaded))  # type: ignore[arg-type]
+
+    prio = "critical" if txn.combined_score >= 85 else ("high" if txn.risk_level == "high" else "medium")
+    fraud_case = FraudCase(
+        case_ref=_new_ref("CASE"),
+        transaction_id=txn.id,
+        status="open",
+        priority=prio,
+    )
+    db.add(fraud_case)
+    db.flush()
+    record_audit(
+        db,
+        action="case.opened_manual",
+        resource_type="fraud_case",
+        resource_id=fraud_case.case_ref,
+        actor=current_user,
+        ip_address=get_client_ip(request),
+        details={"transaction_id": txn.id, "txn_ref": txn.txn_ref},
+        commit=False,
+    )
+    db.commit()
+    loaded = _load_case(db, fraud_case.id)
+    return CaseResponse.model_validate(serialize_case(loaded))  # type: ignore[arg-type]
 
 
 @router.get("/cases", response_model=PaginatedCasesResponse, summary="List fraud investigation cases")
@@ -132,11 +302,12 @@ def list_cases(
     search: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaginatedCasesResponse:
     return _list_cases_query(
         db,
+        current_user=current_user,
         status_filter=status,
         priority_filter=priority,
         risk_level=risk_level,
@@ -160,18 +331,26 @@ def list_case_assignees(
                 "role": "demo",
             }
         ]
-    users = db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.full_name)).all()
+    users = db.scalars(
+        select(User)
+        .where(User.is_active.is_(True), User.workspace_id == current_user.workspace_id)
+        .order_by(User.full_name)
+    ).all()
     return [{"id": u.id, "full_name": u.full_name, "email": u.email, "role": u.role} for u in users]
 
 
 @router.get("/cases/{case_id}", response_model=CaseResponse, summary="Get investigation case detail with notes and SHAP")
 def get_case(
     case_id: int,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> CaseResponse:
     fraud_case = _load_case(db, case_id)
-    if fraud_case is None:
+    if fraud_case is None or (
+        current_user.role != "demo" and fraud_case.transaction.workspace_id != current_user.workspace_id
+    ) or (
+        current_user.role == "demo" and fraud_case.transaction.visibility != "public_preview"
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found")
     return CaseResponse.model_validate(serialize_case(fraud_case))
 

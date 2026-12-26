@@ -12,12 +12,37 @@ import { EmptyState, ErrorBanner, NoticeBanner, PageHeader } from '@/components/
 import { formatDateTime } from '@/lib/utils'
 import type { BatchJob } from '@/types'
 
+interface BatchValidationReport {
+  filename: string
+  file_hash: string
+  is_duplicate_submission: boolean
+  duplicate_job_ref: string | null
+  detected_columns: string[]
+  missing_required_columns: string[]
+  total_rows: number
+  valid_rows: number
+  error_rows: number
+  duplicate_refs: string[]
+  pre_payment_eligible_rows: number
+  post_payment_eligible_rows: number
+  assumed_values_summary: {
+    missing_step_defaulted_to_14: number
+    missing_oldbalanceOrg_count: number
+    missing_newbalanceOrig_count: number
+    missing_newbalanceDest_count: number
+  }
+  field_errors: Array<{ row: number; field: string; error: string }>
+  error_report_csv: string
+}
+
 export function BatchPage() {
   const { isGuest } = useAuth()
   const { requireAuth } = useRequireAuth()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [jobs, setJobs] = useState<BatchJob[]>([])
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [validation, setValidation] = useState<BatchValidationReport | null>(null)
+  const [validating, setValidating] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
@@ -46,11 +71,35 @@ export function BatchPage() {
     void loadJobs()
   }, [loadJobs])
 
+  const handleValidate = async (fileToCheck: File) => {
+    setValidating(true)
+    setError(null)
+    setSuccessMsg(null)
+    setValidation(null)
+    try {
+      const form = new FormData()
+      form.append('file', fileToCheck)
+      const report = await apiFetch<BatchValidationReport>('/batch/validate', {
+        method: 'POST',
+        body: form,
+      })
+      setValidation(report)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'CSV validation failed')
+    } finally {
+      setValidating(false)
+    }
+  }
+
   const handleUpload = async () => {
     if (!requireAuth('Sign in to upload CSV files for batch scoring.', () => void handleUpload())) {
       return
     }
     if (!selectedFile) return
+    if (!validation) {
+      await handleValidate(selectedFile)
+      return
+    }
     setUploading(true)
     setError(null)
     setSuccessMsg(null)
@@ -65,6 +114,7 @@ export function BatchPage() {
         `Processed ${job.job_ref}: ${job.total_rows} rows scored, ${job.flagged_count} flagged (avg score ${job.avg_score.toFixed(1)}).`,
       )
       setSelectedFile(null)
+      setValidation(null)
       if (inputRef.current) inputRef.current.value = ''
       await loadJobs()
     } catch (err) {
@@ -72,6 +122,19 @@ export function BatchPage() {
     } finally {
       setUploading(false)
     }
+  }
+
+  const downloadErrorReport = () => {
+    if (!validation?.error_report_csv) return
+    const blob = new Blob([validation.error_report_csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${validation.filename.replace(/\.csv$/i, '')}_errors.csv`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const handleDownloadCsv = async (path: string, filename: string) => {
@@ -170,9 +233,12 @@ export function BatchPage() {
                     }
                   }}
                   onChange={(e) => {
-                    setSelectedFile(e.target.files?.[0] || null)
+                    const f = e.target.files?.[0] || null
+                    setSelectedFile(f)
+                    setValidation(null)
                     setError(null)
                     setSuccessMsg(null)
+                    if (f && !isGuest) void handleValidate(f)
                   }}
                   className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-border file:bg-card file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-foreground hover:file:bg-secondary cursor-pointer"
                 />
@@ -187,11 +253,80 @@ export function BatchPage() {
                 )}
               </div>
             </div>
-            <Button className="w-full sm:w-auto" disabled={!selectedFile || uploading} onClick={handleUpload}>
+            <Button
+              className="w-full sm:w-auto"
+              disabled={
+                !selectedFile ||
+                uploading ||
+                validating ||
+                (validation !== null && (validation.error_rows > 0 || validation.missing_required_columns.length > 0))
+              }
+              onClick={handleUpload}
+            >
               <Upload className="h-4 w-4" strokeWidth={1.5} />
-              {uploading ? 'Scoring' : 'Upload & score'}
+              {validating ? 'Validating…' : uploading ? 'Scoring…' : validation ? 'Confirm & score' : 'Validate & preview'}
             </Button>
           </div>
+
+          {validation && (
+            <div className="mt-4 rounded-lg border border-border bg-background p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-medium text-foreground">
+                  Pre-scoring validation preview — <span className="font-mono">{validation.filename}</span>
+                </div>
+                {validation.error_report_csv && (
+                  <Button type="button" size="sm" variant="outline" onClick={downloadErrorReport}>
+                    <Download className="h-3.5 w-3.5" /> Error report CSV
+                  </Button>
+                )}
+              </div>
+
+              {validation.is_duplicate_submission && (
+                <NoticeBanner
+                  variant="info"
+                  title="Duplicate CSV detected"
+                  description={`Identical file content was previously scored in ${validation.duplicate_job_ref}. Confirm below only if you intend to re-score.`}
+                />
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono">
+                <div className="rounded border border-border p-2">
+                  <div className="text-[11px] text-muted-foreground">Total rows</div>
+                  <div className="text-sm font-medium text-foreground">{validation.total_rows}</div>
+                </div>
+                <div className="rounded border border-border p-2">
+                  <div className="text-[11px] text-muted-foreground">Valid</div>
+                  <div className="text-sm font-medium text-emerald-600 dark:text-emerald-400">{validation.valid_rows}</div>
+                </div>
+                <div className="rounded border border-border p-2">
+                  <div className="text-[11px] text-muted-foreground">Errors</div>
+                  <div className="text-sm font-medium text-red-600 dark:text-red-400">{validation.error_rows}</div>
+                </div>
+                <div className="rounded border border-border p-2">
+                  <div className="text-[11px] text-muted-foreground">Pre-payment</div>
+                  <div className="text-sm font-medium text-foreground">{validation.pre_payment_eligible_rows}</div>
+                </div>
+                <div className="rounded border border-border p-2">
+                  <div className="text-[11px] text-muted-foreground">Post-payment</div>
+                  <div className="text-sm font-medium text-foreground">{validation.post_payment_eligible_rows}</div>
+                </div>
+              </div>
+
+              <div className="text-muted-foreground">
+                Detected columns: <span className="font-mono text-foreground">{validation.detected_columns.join(', ')}</span>
+              </div>
+
+              {validation.field_errors.length > 0 && (
+                <div className="max-h-36 overflow-y-auto rounded border border-red-500/30 bg-red-500/5 p-2 space-y-1 font-mono text-[11px] text-red-600 dark:text-red-400">
+                  {validation.field_errors.slice(0, 12).map((fe, idx) => (
+                    <div key={idx}>
+                      Row {fe.row} ({fe.field}): {fe.error}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, CheckCircle2, ExternalLink, RotateCcw, Search, ShieldAlert, XCircle } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, CheckCircle2, ChevronLeft, ChevronRight, ExternalLink, RotateCcw, Search, ShieldAlert, XCircle } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
 import { useAuth } from '@/context/AuthContext'
 import { useDemoData } from '@/context/DemoDataContext'
@@ -24,21 +24,38 @@ import type { FraudCase, Paginated } from '@/types'
 
 export function AlertsPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { isGuest } = useAuth()
   const { bundle: demoBundle } = useDemoData()
   const { requireAuth } = useRequireAuth()
   const [data, setData] = useState<Paginated<FraudCase> | null>(null)
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [riskFilter, setRiskFilter] = useState('all')
-  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'all')
+  const [riskFilter, setRiskFilter] = useState(searchParams.get('risk') || 'all')
+  const [search, setSearch] = useState(searchParams.get('search') || '')
+  const [page, setPage] = useState(Math.max(1, Number(searchParams.get('page') || 1)))
   const [selected, setSelected] = useState<FraudCase | null>(null)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const [loading, setLoading] = useState(true)
   const [acting, setActing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
+  const reqSeqRef = useRef(0)
+
+  const syncUrlParams = useCallback(
+    (nextPage: number, nextStatus: string, nextRisk: string, nextSearch: string) => {
+      const p = new URLSearchParams()
+      if (nextPage > 1) p.set('page', String(nextPage))
+      if (nextStatus !== 'all') p.set('status', nextStatus)
+      if (nextRisk !== 'all') p.set('risk', nextRisk)
+      if (nextSearch.trim()) p.set('search', nextSearch.trim())
+      setSearchParams(p, { replace: true })
+    },
+    [setSearchParams],
+  )
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current
+    const pageSize = 50
     if (isGuest) {
       const q = search.trim().toLowerCase()
       const filtered = demoBundle.cases.filter((c) => {
@@ -50,34 +67,58 @@ export function AlertsPage() {
         }
         return true
       })
-      setData({ items: filtered, total: filtered.length, page: 1, page_size: 50, total_pages: 1 })
+      const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize))
+      const safePage = Math.min(page, totalPages)
+      const items = filtered.slice((safePage - 1) * pageSize, safePage * pageSize)
+      if (seq !== reqSeqRef.current) return
+      setData({ items, total: filtered.length, page: safePage, page_size: pageSize, total_pages: totalPages })
       setError(null)
       setLoading(false)
       return
     }
     try {
       setError(null)
-      const params = new URLSearchParams({ page: '1', page_size: '50' })
+      const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) })
       if (statusFilter !== 'all') params.set('status', statusFilter)
       if (riskFilter !== 'all') params.set('risk_level', riskFilter)
       if (search.trim()) params.set('search', search.trim())
       const res = await apiFetch<Paginated<FraudCase>>(`/alerts?${params.toString()}`)
+      if (seq !== reqSeqRef.current) return
       setData(res)
       if (selected) {
-        const refreshed = res.items.find((i) => i.id === selected.id)
+        const refreshed = res.items.find((i) => i.id === selected.id && i.transaction_id === selected.transaction_id)
         if (refreshed) setSelected(refreshed)
       }
     } catch (err) {
+      if (seq !== reqSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Failed to load fraud alerts')
     } finally {
-      setLoading(false)
+      if (seq === reqSeqRef.current) setLoading(false)
     }
-  }, [statusFilter, riskFilter, search, selected?.id, isGuest, demoBundle.cases])
+  }, [page, statusFilter, riskFilter, search, selected?.id, selected?.transaction_id, isGuest, demoBundle.cases])
 
   useEffect(() => {
     const t = window.setTimeout(() => void load(), 150)
     return () => window.clearTimeout(t)
   }, [load])
+
+  const openCaseManually = async (txnId: number) => {
+    if (!requireAuth('Sign in to open an investigation case from this alert.', () => void openCaseManually(txnId))) {
+      return
+    }
+    setActing(true)
+    setError(null)
+    try {
+      const opened = await apiFetch<FraudCase>(`/alerts/${txnId}/open-case`, { method: 'POST' })
+      setSelected(opened)
+      setFeedback(`Opened case ${opened.case_ref} for ${opened.transaction.txn_ref}.`)
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to open case')
+    } finally {
+      setActing(false)
+    }
+  }
 
   const decide = async (caseId: number, status: 'confirmed_fraud' | 'false_alarm' | 'investigating') => {
     if (!requireAuth('Sign in to triage fraud alerts and update case dispositions.', () => void decide(caseId, status))) {
@@ -152,6 +193,9 @@ export function AlertsPage() {
     setSearch('')
     setStatusFilter('all')
     setRiskFilter('all')
+    setPage(1)
+    setSelectedIds([])
+    syncUrlParams(1, 'all', 'all', '')
   }
 
   return (
@@ -174,7 +218,7 @@ export function AlertsPage() {
       {selectedIds.length > 0 && (
         <div className="rl-fade-in rl-shadow-card flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-xs">
           <div className="flex items-center gap-3">
-            <span className="font-mono font-medium text-foreground">{selectedIds.length} selected</span>
+            <span className="font-mono font-medium text-foreground">{selectedIds.length} selected on this page</span>
             <button
               type="button"
               onClick={() => setSelectedIds([])}
@@ -206,10 +250,27 @@ export function AlertsPage() {
               className="pl-9"
               placeholder="Search alerts"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value
+                setSearch(v)
+                setPage(1)
+                setSelectedIds([])
+                syncUrlParams(1, statusFilter, riskFilter, v)
+              }}
             />
           </div>
-          <Select id="alerts-status" aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <Select
+            id="alerts-status"
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) => {
+              const v = e.target.value
+              setStatusFilter(v)
+              setPage(1)
+              setSelectedIds([])
+              syncUrlParams(1, v, riskFilter, search)
+            }}
+          >
             <option value="all">All statuses</option>
             <option value="open">Pending review</option>
             <option value="investigating">Investigating</option>
@@ -217,7 +278,18 @@ export function AlertsPage() {
             <option value="confirmed_fraud">Confirmed fraud</option>
             <option value="false_alarm">False alarm</option>
           </Select>
-          <Select id="alerts-risk" aria-label="Filter by risk level" value={riskFilter} onChange={(e) => setRiskFilter(e.target.value)}>
+          <Select
+            id="alerts-risk"
+            aria-label="Filter by risk level"
+            value={riskFilter}
+            onChange={(e) => {
+              const v = e.target.value
+              setRiskFilter(v)
+              setPage(1)
+              setSelectedIds([])
+              syncUrlParams(1, statusFilter, v, search)
+            }}
+          >
             <option value="all">All risk levels</option>
             <option value="high">High risk</option>
             <option value="medium">Medium risk</option>
@@ -236,7 +308,9 @@ export function AlertsPage() {
         <div className="grid grid-cols-1 xl:grid-cols-5 gap-4 items-start">
           <div className={`${selected ? 'hidden xl:block' : 'block'} xl:col-span-2 space-y-2 xl:max-h-[680px] xl:overflow-y-auto xl:pr-1`}>
             <div className="flex items-center justify-between px-1 pb-1 text-xs text-muted-foreground">
-              <span className="font-mono tabular-nums">{data.items.length} alerts in queue</span>
+              <span className="font-mono tabular-nums">
+                Showing {(data.page - 1) * data.page_size + 1}–{Math.min(data.page * data.page_size, data.total)} of {data.total}
+              </span>
               <button
                 type="button"
                 onClick={() =>
@@ -250,12 +324,12 @@ export function AlertsPage() {
               </button>
             </div>
             {data.items.map((alert) => {
-              const isChecked = selectedIds.includes(alert.id)
+              const isChecked = alert.id > 0 && selectedIds.includes(alert.id)
               return (
                 <div
-                  key={alert.id}
+                  key={alert.transaction_id}
                   className={`rl-shadow-card rl-shadow-card-hover w-full rounded-xl border p-4 transition-[background-color,border-color,box-shadow] duration-150 ease-ui ${
-                    selected?.id === alert.id
+                    selected?.transaction_id === alert.transaction_id
                       ? 'border-foreground/30 bg-secondary'
                       : 'border-border bg-card hover:bg-secondary/50 hover:border-foreground/20'
                   }`}
@@ -267,8 +341,9 @@ export function AlertsPage() {
                     >
                       <input
                         type="checkbox"
+                        disabled={alert.id === 0}
                         checked={isChecked}
-                        onChange={() => toggleSelectId(alert.id)}
+                        onChange={() => alert.id > 0 && toggleSelectId(alert.id)}
                         className="h-4 w-4 rounded border-border accent-[hsl(var(--accent))] cursor-pointer"
                       />
                     </label>
@@ -300,6 +375,43 @@ export function AlertsPage() {
                 </div>
               )
             })}
+            {data.total_pages > 1 && (
+              <div className="flex items-center justify-between pt-2 px-1 text-xs text-muted-foreground">
+                <span className="font-mono">
+                  Page {data.page} / {data.total_pages}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={data.page <= 1}
+                    onClick={() => {
+                      const next = Math.max(1, page - 1)
+                      setPage(next)
+                      setSelectedIds([])
+                      syncUrlParams(next, statusFilter, riskFilter, search)
+                    }}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={data.page >= data.total_pages}
+                    onClick={() => {
+                      const next = Math.min(data.total_pages, page + 1)
+                      setPage(next)
+                      setSelectedIds([])
+                      syncUrlParams(next, statusFilter, riskFilter, search)
+                    }}
+                  >
+                    Next <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className={`${selected ? 'block' : 'hidden xl:block'} xl:col-span-3 space-y-3`}>
@@ -337,9 +449,20 @@ export function AlertsPage() {
                         {selected.transaction.device_type ?? '—'}
                       </p>
                     </div>
-                    <Button size="sm" variant="outline" onClick={() => navigate(`/cases?caseId=${selected.id}`)}>
-                      Full case <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    </Button>
+                    {selected.id > 0 ? (
+                      <Button size="sm" variant="outline" onClick={() => navigate(`/cases?caseId=${selected.id}`)}>
+                        Full case <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.5} />
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={acting}
+                        onClick={() => void openCaseManually(selected.transaction_id)}
+                      >
+                        Open case
+                      </Button>
+                    )}
                   </div>
 
                   <ScoreGauge

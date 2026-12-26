@@ -11,9 +11,11 @@ from app.api.routes import (
     batch,
     dashboard,
     health,
+    intelligence,
     models,
     preview,
     reports,
+    sandbox,
     settings,
     stream,
     transactions,
@@ -36,3 +38,5 @@ api_router.include_router(users.router)
 api_router.include_router(audit.router)
 api_router.include_router(stream.router)
 api_router.include_router(watchlist.router)
+api_router.include_router(intelligence.router)
+api_router.include_router(sandbox.router)

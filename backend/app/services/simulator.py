@@ -10,11 +10,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.database import SessionLocal
+from app.services.intelligence import CITY_COORDS
 from app.services.scoring import get_risk_settings, score_and_persist_transaction
 from app.services.serializers import serialize_transaction
 from app.services.ws_manager import ws_manager
 
 logger = logging.getLogger(__name__)
+
+RECURRING_CUSTOMERS = [f"C1000{i:02d}" for i in range(1, 26)]
+RECURRING_DEVICES = [f"DEV-{100 + i}" for i in range(1, 16)]
 
 USUAL_CITIES = ["Delhi", "Mumbai", "Bengaluru", "Hyderabad", "Pune", "Chennai"]
 UNUSUAL_CITIES = ["London", "Dubai", "Singapore", "Frankfurt", "Lagos", "Toronto"]
@@ -94,12 +98,15 @@ def generate_synthetic_transaction(fraud_rate: float = 0.14, step: int | None = 
         merchant_fam = "regular" if random.random() < 0.92 else "unfamiliar"
 
     adjusted_step = (current_step // 24) * 24 + hour
+    orig_cust = random.choice(RECURRING_CUSTOMERS)
+    dev_id = f"DEV-UNK-{random.randint(100, 999)}" if device == "unknown" else RECURRING_DEVICES[hash(orig_cust) % len(RECURRING_DEVICES)]
+    lat, lon = CITY_COORDS.get(location.lower(), (None, None))
     return {
         "step": max(1, adjusted_step),
         "hour_of_day": hour,
         "type": tx_type,
         "amount": amount,
-        "nameOrig": f"C{random.randint(100000000, 999999999)}",
+        "nameOrig": orig_cust,
         "oldbalanceOrg": bal_org,
         "newbalanceOrig": new_org,
         "nameDest": name_dest,
@@ -110,6 +117,10 @@ def generate_synthetic_transaction(fraud_rate: float = 0.14, step: int | None = 
         "location": location,
         "usual_location": usual_city,
         "device_type": device,
+        "device_id": dev_id,
+        "latitude": lat,
+        "longitude": lon,
+        "location_quality": "city_centroid" if lat is not None else "unknown",
         "txns_last_10m": txns_10m,
         "merchant_familiarity": merchant_fam,
         "merchant_name": merchant_name,

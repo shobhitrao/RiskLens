@@ -16,7 +16,17 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models.ml_model import MLModelRecord
-from app.services.feature_bridge import FEATURE_COLUMNS, FEATURE_LABELS, prepare_inference_features
+from app.services.feature_bridge import (
+    FEATURE_COLUMNS,
+    FEATURE_LABELS,
+    build_feature_frame,
+    prepare_inference_features,
+)
+from ml.features import (
+    PRE_PAYMENT_FEATURE_COLUMNS,
+    build_pre_payment_single_row,
+    has_observed_post_balances,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +38,12 @@ class MLModelManager:
         self._models: dict[str, Any] = {}
         self._explainers: dict[str, Any] = {}
         self._scalers: dict[str, Any] = {}
+        self._pre_models: dict[str, Any] = {}
+        self._pre_explainers: dict[str, Any] = {}
+        self._pre_scalers: dict[str, Any] = {}
+        self._pre_thresholds: dict[str, float] = {}
         self._background: Any = None
+        self._pre_background: Any = None
         self._registry: dict[str, Any] | None = None
         self._loaded_dir: Path | None = None
 
@@ -47,11 +62,17 @@ class MLModelManager:
             self._models.clear()
             self._explainers.clear()
             self._scalers.clear()
+            self._pre_models.clear()
+            self._pre_explainers.clear()
+            self._pre_scalers.clear()
+            self._pre_thresholds = {
+                entry["model_key"]: float(entry.get("optimal_threshold", 0.5))
+                for entry in self._registry.get("pre_payment_models", [])
+            }
             bg_path = artifacts_dir / "shap_background.joblib"
-            if bg_path.exists():
-                self._background = joblib.load(bg_path)
-            else:
-                self._background = None
+            self._background = joblib.load(bg_path) if bg_path.exists() else None
+            pre_bg_path = artifacts_dir / "pre_shap_background.joblib"
+            self._pre_background = joblib.load(pre_bg_path) if pre_bg_path.exists() else None
         return self._registry
 
     def sync_registry_to_db(self, db: Session, force_reload: bool = True) -> list[MLModelRecord]:
@@ -158,6 +179,28 @@ class MLModelManager:
 
         return self._models[key], self._explainers[key], self._scalers.get(key)
 
+    def _get_pre_model_and_explainer(self, model_record: MLModelRecord) -> tuple[Any, Any, Any] | None:
+        key = model_record.model_key
+        pre_file = self._artifacts_dir() / f"pre_{key}.joblib"
+        if not pre_file.exists():
+            return None
+        if key not in self._pre_models:
+            fitted = joblib.load(pre_file)
+            self._pre_models[key] = fitted
+            if model_record.family == "linear":
+                scaler = fitted.named_steps["scaler"]
+                clf = fitted.named_steps["clf"]
+                self._pre_scalers[key] = scaler
+                if self._pre_background is not None:
+                    bg_scaled = scaler.transform(self._pre_background.to_numpy(dtype=np.float64))
+                else:
+                    bg_scaled = np.zeros((1, len(PRE_PAYMENT_FEATURE_COLUMNS)), dtype=np.float64)
+                self._pre_explainers[key] = shap.LinearExplainer(clf, bg_scaled)
+            else:
+                self._pre_scalers[key] = None
+                self._pre_explainers[key] = shap.TreeExplainer(fitted)
+        return self._pre_models[key], self._pre_explainers[key], self._pre_scalers.get(key)
+
     def predict_and_explain(
         self,
         record: dict[str, Any],
@@ -167,6 +210,7 @@ class MLModelManager:
         if model_record is None:
             return {
                 "model_key": "unavailable",
+                "scoring_mode": "rules_only",
                 "probability": 0.0,
                 "ml_score": 0.0,
                 "shap_explanation": [],
@@ -174,9 +218,23 @@ class MLModelManager:
                 "optimal_threshold": 0.5,
             }
 
-        x_df = prepare_inference_features(record)
-        x_np = x_df.to_numpy(dtype=np.float64)
-        model, explainer, scaler = self._get_model_and_explainer(model_record)
+        observed_post = has_observed_post_balances(record)
+        pre_bundle = None if observed_post else self._get_pre_model_and_explainer(model_record)
+
+        if pre_bundle is not None:
+            x_df = build_pre_payment_single_row(record)
+            x_np = x_df.to_numpy(dtype=np.float64)
+            model, explainer, scaler = pre_bundle
+            feat_cols = PRE_PAYMENT_FEATURE_COLUMNS
+            scoring_mode = "pre_payment"
+            opt_thr = self._pre_thresholds.get(model_record.model_key, float(model_record.optimal_threshold))
+        else:
+            x_df = prepare_inference_features(record)
+            x_np = x_df.to_numpy(dtype=np.float64)
+            model, explainer, scaler = self._get_model_and_explainer(model_record)
+            feat_cols = FEATURE_COLUMNS
+            scoring_mode = "post_payment" if observed_post else "post_payment_calculated_fallback"
+            opt_thr = float(model_record.optimal_threshold)
 
         prob = float(model.predict_proba(x_np)[0, 1])
 
@@ -202,7 +260,7 @@ class MLModelManager:
                     base_val = float(np.ravel(expected)[0])
 
             items = []
-            for idx, col in enumerate(FEATURE_COLUMNS):
+            for idx, col in enumerate(feat_cols):
                 impact = float(sv[idx])
                 if abs(impact) < 1e-6:
                     continue
@@ -224,11 +282,12 @@ class MLModelManager:
 
         return {
             "model_key": model_record.model_key,
+            "scoring_mode": scoring_mode,
             "probability": round(prob, 5),
             "ml_score": round(prob * 100.0, 2),
             "shap_explanation": explanation,
             "shap_base_value": round(base_val, 5) if base_val is not None else None,
-            "optimal_threshold": float(model_record.optimal_threshold),
+            "optimal_threshold": opt_thr,
         }
 
     def predict_batch(
@@ -254,7 +313,6 @@ class MLModelManager:
 
         import pandas as pd
 
-        from app.services.feature_bridge import build_feature_frame
 
         df = pd.DataFrame(records)
         x_df = build_feature_frame(df)

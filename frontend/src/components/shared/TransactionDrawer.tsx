@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
-import { Ban, Download, ExternalLink, ShieldCheck, X } from 'lucide-react'
+import { Ban, Download, ExternalLink, Network, ShieldCheck, X } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
+import { useAuth } from '@/context/AuthContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { CaseStatusBadge, RiskBadge, SourceBadge } from '@/components/shared/StatusUI'
+import { NetworkModal } from '@/components/shared/NetworkModal'
 import { ScoreGauge, ShapBarChart } from '@/components/shared/RiskVisuals'
 import { formatCurrency, formatDateTime, formatPct } from '@/lib/utils'
 import type { EntityAccountProfile, EntityProfileResponse, Transaction, WatchlistEntityType, WatchlistListType } from '@/types'
@@ -18,11 +20,23 @@ export function TransactionDrawer({
   onClose: () => void
 }) {
   const navigate = useNavigate()
+  const { isGuest } = useAuth()
   const [entityProfile, setEntityProfile] = useState<EntityProfileResponse | null>(null)
+  const [txnContext, setTxnContext] = useState<{
+    behavior?: { history_size: number; confidence: string; velocity_10m: number; typical_amount_30d: number | null }
+    geo?: { distance_km: number | null; implied_speed_kmh: number | null; implausible_travel: boolean; note: string }
+    device?: { device_id: string | null; account_count: number; is_shared_device: boolean }
+  } | null>(null)
+  const [networkAccount, setNetworkAccount] = useState<string | null>(null)
   const [watchNotice, setWatchNotice] = useState<string | null>(null)
   const [watchBusy, setWatchBusy] = useState(false)
 
   const loadEntityProfile = useCallback(async (txn: Transaction) => {
+    if (isGuest) {
+      setEntityProfile(null)
+      setTxnContext(null)
+      return
+    }
     try {
       const params = new URLSearchParams({
         origin: txn.name_orig,
@@ -30,12 +44,17 @@ export function TransactionDrawer({
       })
       if (txn.merchant_name) params.set('merchant', txn.merchant_name)
       if (txn.location) params.set('location', txn.location)
-      const data = await apiFetch<EntityProfileResponse>(`/transactions/entity-profile?${params.toString()}`)
+      const [data, ctx] = await Promise.all([
+        apiFetch<EntityProfileResponse>(`/transactions/entity-profile?${params.toString()}`),
+        apiFetch<NonNullable<typeof txnContext>>(`/intelligence/transaction/${txn.id}/context`).catch(() => null),
+      ])
       setEntityProfile(data)
+      setTxnContext(ctx)
     } catch {
       setEntityProfile(null)
+      setTxnContext(null)
     }
-  }, [])
+  }, [isGuest])
 
   useEffect(() => {
     if (!transaction) {
@@ -120,6 +139,9 @@ export function TransactionDrawer({
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <Button variant="outline" size="sm" onClick={() => setNetworkAccount(transaction.name_dest || transaction.name_orig)}>
+              <Network className="h-3.5 w-3.5" strokeWidth={1.5} /> View Network
+            </Button>
             <Button variant="outline" size="sm" onClick={exportDossierJson}>
               <Download className="h-3.5 w-3.5" strokeWidth={1.5} /> JSON
             </Button>
@@ -158,6 +180,33 @@ export function TransactionDrawer({
               </div>
             </div>
           </div>
+
+          {txnContext && (
+            <div className="rounded-lg border border-border bg-background p-3 space-y-2 text-xs">
+              <div className="font-medium text-foreground">Behavior, Geo &amp; Device Intelligence</div>
+              {txnContext.behavior && (
+                <div className="text-muted-foreground">
+                  Customer history: <span className="font-mono text-foreground">{txnContext.behavior.history_size}</span> txns
+                  (confidence <span className="font-mono text-foreground">{txnContext.behavior.confidence}</span>) · 10m velocity:{' '}
+                  <span className="font-mono text-foreground">{txnContext.behavior.velocity_10m}</span>
+                  {txnContext.behavior.typical_amount_30d !== null &&
+                    ` · 30d typical: ${formatCurrency(txnContext.behavior.typical_amount_30d)}`}
+                </div>
+              )}
+              {txnContext.geo && (
+                <div className={txnContext.geo.implausible_travel ? 'text-amber-500' : 'text-muted-foreground'}>
+                  Geo: {txnContext.geo.note}
+                </div>
+              )}
+              {txnContext.device?.device_id && (
+                <div className="text-muted-foreground">
+                  Device <span className="font-mono text-foreground">{txnContext.device.device_id}</span> ·{' '}
+                  {txnContext.device.account_count} linked account(s)
+                  {txnContext.device.is_shared_device ? ' (shared device)' : ''}
+                </div>
+              )}
+            </div>
+          )}
 
           {transaction.fraud_case && (
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-background px-4 py-3 text-xs">
@@ -279,6 +328,7 @@ export function TransactionDrawer({
           )}
         </div>
       </aside>
+      <NetworkModal accountId={networkAccount} onClose={() => setNetworkAccount(null)} />
     </div>,
     document.body,
   )

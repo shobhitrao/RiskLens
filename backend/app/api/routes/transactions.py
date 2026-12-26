@@ -9,7 +9,7 @@ from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
-from app.core.deps import get_client_ip, get_current_user, get_demo_sid
+from app.core.deps import get_client_ip, get_current_user, get_demo_sid, workspace_scope_filter
 from app.core.rate_limit import enforce_rate_limit
 from app.models.case import FraudCase
 from app.models.transaction import Transaction
@@ -39,11 +39,12 @@ def list_transactions(
     sort_dir: str = Query(default="desc"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> PaginatedTransactionsResponse:
-    stmt = select(Transaction).options(joinedload(Transaction.fraud_case))
-    count_stmt = select(func.count(Transaction.id))
+    scope_cond = workspace_scope_filter(Transaction, current_user)
+    stmt = select(Transaction).options(joinedload(Transaction.fraud_case)).where(scope_cond)
+    count_stmt = select(func.count(Transaction.id)).where(scope_cond)
 
     filters = []
     if search:
@@ -100,40 +101,42 @@ def list_transactions(
     )
 
 
-def _summarize_account(db: Session, column, identifier: str) -> dict:
+def _summarize_account(db: Session, column, identifier: str, current_user: User) -> dict:
     clean = identifier.strip()
+    scope_cond = workspace_scope_filter(Transaction, current_user)
     txns = (
         db.scalars(
             select(Transaction)
             .options(joinedload(Transaction.fraud_case))
-            .where(column == clean)
+            .where(scope_cond, column == clean)
             .order_by(desc(Transaction.created_at), desc(Transaction.id))
             .limit(50)
         )
         .unique()
         .all()
     )
-    total_count = int(db.scalar(select(func.count(Transaction.id)).where(column == clean)) or 0)
+    total_count = int(db.scalar(select(func.count(Transaction.id)).where(scope_cond, column == clean)) or 0)
     flagged_count = int(
-        db.scalar(select(func.count(Transaction.id)).where(column == clean, Transaction.is_flagged.is_(True))) or 0
+        db.scalar(select(func.count(Transaction.id)).where(scope_cond, column == clean, Transaction.is_flagged.is_(True))) or 0
     )
     total_amount = round(
-        float(db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0.0)).where(column == clean)) or 0.0), 2
+        float(db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0.0)).where(scope_cond, column == clean)) or 0.0), 2
     )
     avg_score = round(
-        float(db.scalar(select(func.coalesce(func.avg(Transaction.combined_score), 0.0)).where(column == clean)) or 0.0),
+        float(db.scalar(select(func.coalesce(func.avg(Transaction.combined_score), 0.0)).where(scope_cond, column == clean)) or 0.0),
         1,
     )
     confirmed_fraud = int(
         db.scalar(
             select(func.count(FraudCase.id))
             .join(FraudCase.transaction)
-            .where(column == clean, FraudCase.status == "confirmed_fraud")
+            .where(scope_cond, column == clean, FraudCase.status == "confirmed_fraud")
         )
         or 0
     )
     watch = db.scalar(
         select(WatchlistEntry).where(
+            WatchlistEntry.workspace_id == current_user.workspace_id,
             WatchlistEntry.entity_type == "account",
             WatchlistEntry.match_value == clean.lower(),
             WatchlistEntry.is_active.is_(True),
@@ -173,12 +176,13 @@ def get_entity_profile(
     destination: str | None = Query(default=None),
     merchant: str | None = Query(default=None),
     location: str | None = Query(default=None),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     merchant_watch = (
         db.scalar(
             select(WatchlistEntry).where(
+                WatchlistEntry.workspace_id == current_user.workspace_id,
                 WatchlistEntry.entity_type == "merchant",
                 WatchlistEntry.match_value == merchant.strip().lower(),
                 WatchlistEntry.is_active.is_(True),
@@ -190,6 +194,7 @@ def get_entity_profile(
     location_watch = (
         db.scalar(
             select(WatchlistEntry).where(
+                WatchlistEntry.workspace_id == current_user.workspace_id,
                 WatchlistEntry.entity_type == "location",
                 WatchlistEntry.match_value == location.strip().lower(),
                 WatchlistEntry.is_active.is_(True),
@@ -199,8 +204,8 @@ def get_entity_profile(
         else None
     )
     return {
-        "origin": _summarize_account(db, Transaction.name_orig, origin) if origin and origin.strip() else None,
-        "destination": _summarize_account(db, Transaction.name_dest, destination)
+        "origin": _summarize_account(db, Transaction.name_orig, origin, current_user) if origin and origin.strip() else None,
+        "destination": _summarize_account(db, Transaction.name_dest, destination, current_user)
         if destination and destination.strip()
         else None,
         "merchant_watchlist_status": merchant_watch.list_type if merchant_watch else None,
@@ -211,11 +216,13 @@ def get_entity_profile(
 @router.get("/{txn_id}", response_model=TransactionResponse, summary="Get single transaction with full SHAP & rule breakdown")
 def get_transaction(
     txn_id: int,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> TransactionResponse:
     txn = db.scalar(
-        select(Transaction).options(joinedload(Transaction.fraud_case)).where(Transaction.id == txn_id)
+        select(Transaction)
+        .options(joinedload(Transaction.fraud_case))
+        .where(Transaction.id == txn_id, workspace_scope_filter(Transaction, current_user))
     )
     if txn is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found")
@@ -250,6 +257,8 @@ async def analyze_transaction(
         data,
         source="manual",
         is_simulated=True,
+        workspace_id=current_user.workspace_id,
+        visibility="private",
         created_by_id=current_user.id,
         commit=False,
     )

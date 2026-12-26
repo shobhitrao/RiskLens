@@ -158,9 +158,46 @@ Instead of simply returning a fraud prediction, RiskLens explains the factors co
 
 - CSV file upload.
 - PaySim and enriched CSV support.
-- Batch prediction.
-- Job history
+- Batch prediction & pre-scoring CSV schema validation (`/api/v1/batch/validate`).
+- Job history.
 
+### 7. Investigation Intelligence, Drift & Sandbox API (Upgraded)
+
+- **Fraud Ring & Entity Network (`/cases`, `/intelligence/network/{account_id}`):** Bounded 1-hop / 2-hop graph linking accounts, merchants, and devices (`rapid_fan_in_cash_out` & shared-device ring detection).
+- **Customer Behavior, Geo Travel & Device Intelligence (`/intelligence/transaction/{id}/context`):** 30d spend baseline, 24h velocity, Haversine implausible-travel detection, and device/account fan-out tracking.
+- **AI Investigation Assistant (`/intelligence/cases/{id}/assistant`):** Evidence-linked case summaries citing SHAP, rule hits, behavior, geo, and network signals with one-click draft note insertion.
+- **Model Governance (`/models`):** Missed Fraud Explorer (FN/FP confusion matrices), PSI Drift & Brier Calibration Reliability Curve, Shadow Model Testing (non-mutating), and Controlled Analyst Feedback + Admin Retrain Gate.
+- **Financial Impact & Sandbox Webhooks (`/settings`, `/sandbox/*`):** Decimal-safe baseline vs proposed cost modeling, workspace-scoped `X-RiskLens-Key` ingestion with `Idempotency-Key` conflict detection (`409`), and HMAC-SHA256 webhook deliveries.
+- **60-Second Guided Tour:** Header **"Start 60-second demo"** button walking visitors through Guest Preview, Transactions, Explainability, Cases, Network Ring, and Models.
+
+---
+
+## 📊 ML Evaluation & Pre-Payment vs Post-Payment Split
+
+- **Step-grouped chronological split:** `ml/train.py` groups complete `step` intervals (`max(train_step) < min(val_step)` and `max(val_step) < min(test_step)`) and selects the champion model strictly on validation PR-AUC.
+- **Dual scoring pipelines (`ml/features.py`):**
+  - `pre_payment` (18 features): Used when post-settlement balances are absent or unobserved.
+  - `post_payment` (24 features): Full PaySim balance-delta features for settled transaction analysis.
+- **32k-row `seed=42` balance ablation (`python -m ml.balance_check`, `test_rows=4785`, `test_positives=81`):**
+  - Random Forest: post-payment `tp=48, fp=4, fn=33, pr_auc=0.7499` vs pre-payment `tp=40, fp=32, fn=41, pr_auc=0.5476` (naive post-model without settlement balances dropped to `tp=5, pr_auc=0.3630`).
+  - XGBoost: post-payment `tp=50, fp=7, fn=31, pr_auc=0.7465` vs pre-payment `tp=41, fp=29, fn=40, pr_auc=0.5140`.
+
+---
+
+## 💻 Local Setup & Run (Windows PowerShell)
+
+```powershell
+# 1. Backend
+cd backend
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+
+# 2. Frontend (new terminal)
+cd frontend
+.\node_modules\.bin\vite --host 127.0.0.1 --port 5173
+```
+
+**Database Rollback:** `cd backend; .\.venv\Scripts\alembic.exe downgrade -1` (reverts `0004_phase3_features` -> `0003_phase1_isolation` -> `0002_watchlist_entries`).
 
 ---
 
@@ -172,4 +209,4 @@ The GitHub Actions workflow runs backend linting, reproducible ML model training
 
 ## 📄 License
 
-A license has not yet been specified in this repository. Until a license file is added, do not assume that the code is available for reuse, modification, or redistribution.
+This project is licensed under the **MIT License** — see [LICENSE](LICENSE) for details.

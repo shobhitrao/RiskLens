@@ -9,6 +9,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  Play,
   Radio,
   ScanSearch,
   ScrollText,
@@ -30,6 +31,7 @@ import { useRequireAuth } from '@/context/GuestAuthContext'
 import { useTheme } from '@/context/ThemeContext'
 import { useLiveStream } from '@/context/LiveStreamContext'
 import { Button } from '@/components/ui/button'
+import { RecruiterTour } from '@/components/tour/RecruiterTour'
 import { cn } from '@/lib/utils'
 
 interface NavItem {
@@ -91,6 +93,7 @@ export function AppShell() {
   const [paletteQuery, setPaletteQuery] = useState('')
   const [paletteTxns, setPaletteTxns] = useState<Transaction[]>([])
   const [paletteIdx, setPaletteIdx] = useState(0)
+  const [tourOpen, setTourOpen] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -361,6 +364,16 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setTourOpen(true)}
+              className="hidden md:inline-flex gap-1.5 border-accent/40 text-accent hover:bg-accent/10 text-xs"
+            >
+              <Play className="h-3.5 w-3.5" strokeWidth={1.75} />
+              Start 60-second demo
+            </Button>
             {isGuest && (
               <div className="flex items-center gap-1.5">
                 <Button
@@ -537,6 +550,7 @@ export function AppShell() {
           </div>
         </div>
       )}
+      <RecruiterTour open={tourOpen} onClose={() => setTourOpen(false)} />
     </div>
   )
 }

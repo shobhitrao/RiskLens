@@ -36,7 +36,13 @@ from xgboost import XGBClassifier
 
 from ml.data_generator import generate_paysim_benchmark
 from ml.evaluate import evaluate_predictions, find_optimal_threshold
-from ml.features import FEATURE_COLUMNS, FEATURE_LABELS, build_feature_frame
+from ml.features import (
+    FEATURE_COLUMNS,
+    FEATURE_LABELS,
+    PRE_PAYMENT_FEATURE_COLUMNS,
+    build_feature_frame,
+    build_pre_payment_feature_frame,
+)
 
 DEFAULT_ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
 
@@ -68,14 +74,33 @@ def load_dataset(data_path: Path | None, max_rows: int | None, n_synthetic: int,
 
 
 def time_based_split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Strict chronological split by `step` (70% train / 15% validation / 15% test)."""
+    """Strict chronological split grouped by complete `step` values (~70% train / ~15% val / ~15% test).
+
+    Never divides a single time step across splits.
+    """
     df_sorted = df.sort_values("step", kind="stable").reset_index(drop=True)
-    n = len(df_sorted)
-    train_end = int(n * 0.70)
-    val_end = int(n * 0.85)
-    train_df = df_sorted.iloc[:train_end].copy()
-    val_df = df_sorted.iloc[train_end:val_end].copy()
-    test_df = df_sorted.iloc[val_end:].copy()
+    unique_steps = np.sort(df_sorted["step"].unique())
+    if len(unique_steps) < 3:
+        raise ValueError("Need at least 3 distinct time steps for train/val/test split")
+
+    step_counts = df_sorted.groupby("step", sort=True).size()
+    cum_counts = step_counts.cumsum()
+    total = len(df_sorted)
+
+    train_cut_idx = int(np.searchsorted(cum_counts.to_numpy(), total * 0.70, side="right"))
+    train_cut_idx = max(0, min(train_cut_idx, len(unique_steps) - 3))
+    val_cut_idx = int(np.searchsorted(cum_counts.to_numpy(), total * 0.85, side="right"))
+    val_cut_idx = max(train_cut_idx + 1, min(val_cut_idx, len(unique_steps) - 2))
+
+    train_max_step = int(unique_steps[train_cut_idx])
+    val_max_step = int(unique_steps[val_cut_idx])
+
+    train_df = df_sorted[df_sorted["step"] <= train_max_step].copy()
+    val_df = df_sorted[(df_sorted["step"] > train_max_step) & (df_sorted["step"] <= val_max_step)].copy()
+    test_df = df_sorted[df_sorted["step"] > val_max_step].copy()
+
+    assert int(train_df["step"].max()) < int(val_df["step"].min()), "Train/val step overlap detected"
+    assert int(val_df["step"].max()) < int(test_df["step"].min()), "Val/test step overlap detected"
     return train_df, val_df, test_df
 
 
@@ -84,6 +109,7 @@ def compute_global_shap_importance(
     fitted_model: Any,
     x_sample: pd.DataFrame,
     x_background: pd.DataFrame,
+    feature_columns: list[str] = FEATURE_COLUMNS,
 ) -> list[dict[str, Any]]:
     """Compute real mean(|SHAP|) global feature importances for a trained model."""
     sample_vals = x_sample.values
@@ -109,7 +135,7 @@ def compute_global_shap_importance(
     total = float(np.sum(mean_abs)) or 1.0
 
     rows = []
-    for col, val in zip(FEATURE_COLUMNS, mean_abs):
+    for col, val in zip(feature_columns, mean_abs):
         rows.append(
             {
                 "feature": col,
@@ -264,15 +290,104 @@ def train_pipeline(
             f"P={test_metrics['precision']:.4f} R={test_metrics['recall']:.4f} thr={best_thr:.3f}"
         )
 
-    # Champion selection prioritizes PR-AUC (best for imbalanced fraud), tie-broken by F1.
+    # Champion selection strictly on VALIDATION PR-AUC (best for imbalanced fraud), tie-broken by F1.
     champion = max(
         model_entries,
-        key=lambda m: (m["test_metrics"]["pr_auc"], m["test_metrics"]["f1_score"], m["test_metrics"]["roc_auc"]),
+        key=lambda m: (m["val_metrics"]["pr_auc"], m["val_metrics"]["f1_score"], m["val_metrics"]["roc_auc"]),
     )
     champion["is_champion"] = True
 
+    # Also train dedicated pre-payment models (strictly excluding future-derived balance features)
+    x_train_pre = build_pre_payment_feature_frame(train_df)
+    x_val_pre = build_pre_payment_feature_frame(val_df)
+    x_test_pre = build_pre_payment_feature_frame(test_df)
+    x_bg_pre = x_train_pre.iloc[bg_idx].copy()
+    x_shap_pre = x_test_pre.iloc[sample_idx].copy()
+    joblib.dump(x_bg_pre, artifacts_dir / "pre_shap_background.joblib")
+
+    pre_candidates: dict[str, tuple[str, str, Any]] = {
+        "logistic_regression": (
+            "Logistic Regression (Pre-Payment)",
+            "linear",
+            Pipeline(
+                steps=[
+                    ("scaler", StandardScaler()),
+                    ("clf", LogisticRegression(class_weight="balanced", max_iter=1000, C=1.0, random_state=seed)),
+                ]
+            ),
+        ),
+        "random_forest": (
+            "Random Forest (Pre-Payment)",
+            "tree",
+            RandomForestClassifier(
+                n_estimators=140,
+                max_depth=14,
+                min_samples_leaf=4,
+                class_weight="balanced_subsample",
+                random_state=seed,
+                n_jobs=-1,
+            ),
+        ),
+        "xgboost": (
+            "XGBoost (Pre-Payment)",
+            "tree",
+            XGBClassifier(
+                n_estimators=180,
+                max_depth=5,
+                learning_rate=0.08,
+                subsample=0.85,
+                colsample_bytree=0.85,
+                reg_lambda=1.5,
+                scale_pos_weight=scale_pos_weight,
+                eval_metric="logloss",
+                random_state=seed,
+                n_jobs=4,
+            ),
+        ),
+    }
+
+    pre_entries: list[dict[str, Any]] = []
+    for model_key, (display_name, family, estimator) in pre_candidates.items():
+        estimator.fit(x_train_pre.to_numpy(dtype=np.float64), y_train)
+        val_probs = estimator.predict_proba(x_val_pre.to_numpy(dtype=np.float64))[:, 1]
+        best_thr, threshold_sweep = find_optimal_threshold(y_val, val_probs)
+        val_metrics = evaluate_predictions(y_val, val_probs, best_thr)
+        test_probs = estimator.predict_proba(x_test_pre.to_numpy(dtype=np.float64))[:, 1]
+        test_metrics = evaluate_predictions(y_test, test_probs, best_thr)
+        global_shap = compute_global_shap_importance(
+            model_key, estimator, x_shap_pre, x_bg_pre, feature_columns=PRE_PAYMENT_FEATURE_COLUMNS
+        )
+        pre_artifact = f"pre_{model_key}.joblib"
+        joblib.dump(estimator, artifacts_dir / pre_artifact)
+        pre_entries.append(
+            {
+                "model_key": model_key,
+                "name": display_name,
+                "family": family,
+                "scoring_mode": "pre_payment",
+                "version": version_tag,
+                "artifact_path": pre_artifact,
+                "dataset_source": dataset_source,
+                "dataset_label": dataset_label,
+                "trained_at": trained_at,
+                "optimal_threshold": best_thr,
+                "val_metrics": val_metrics,
+                "test_metrics": test_metrics,
+                "threshold_sweep": threshold_sweep,
+                "global_feature_importance": global_shap,
+                "feature_columns": PRE_PAYMENT_FEATURE_COLUMNS,
+                "is_champion": False,
+            }
+        )
+
+    pre_champion = max(
+        pre_entries,
+        key=lambda m: (m["val_metrics"]["pr_auc"], m["val_metrics"]["f1_score"], m["val_metrics"]["roc_auc"]),
+    )
+    pre_champion["is_champion"] = True
+
     registry = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "generated_at": trained_at,
         "dataset_source": dataset_source,
         "dataset_label": dataset_label,
@@ -282,13 +397,16 @@ def train_pipeline(
         "leakage_safeguards": [
             "Excluded isFlaggedFraud (legacy PaySim rule flag)",
             "Excluded raw account identifiers (nameOrig, nameDest); used dest_is_merchant prefix only",
-            "Strict chronological train/validation/test split ordered by step (70/15/15)",
-            "Threshold optimized on validation split only; test split evaluated once",
+            "Strict chronological train/validation/test split grouped by complete step (never splitting a step)",
+            "Threshold and champion selected strictly on validation split; test split evaluated once",
+            "Separated pre-payment authorization pipeline (no future balance features) from post-payment analysis",
         ],
         "feature_columns": FEATURE_COLUMNS,
+        "pre_payment_feature_columns": PRE_PAYMENT_FEATURE_COLUMNS,
         "feature_labels": FEATURE_LABELS,
         "champion_model_key": champion["model_key"],
         "models": model_entries,
+        "pre_payment_models": pre_entries,
     }
 
     registry_path = artifacts_dir / "model_registry.json"

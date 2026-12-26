@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import csv
 import io
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
-from app.core.deps import get_client_ip, get_current_user, require_roles
+from app.core.deps import get_client_ip, get_current_user, require_roles, workspace_scope_filter
 from app.core.security import sanitize_csv_cell
 from app.models.audit import AuditLog
 from app.models.case import FraudCase
@@ -22,36 +23,68 @@ from app.services.audit_service import record_audit
 router = APIRouter(prefix="/reports", tags=["Reports & Export"])
 
 
+def _parse_iso(val: str | None) -> datetime | None:
+    if not val or not val.strip():
+        return None
+    raw = val.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+    except ValueError:
+        return None
+
+
 @router.get("/summary", summary="Executive risk summary for reports view")
 def report_summary(
-    _: User = Depends(get_current_user),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    source: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    total = int(db.scalar(select(func.count(Transaction.id))) or 0)
-    flagged = int(db.scalar(select(func.count(Transaction.id)).where(Transaction.is_flagged.is_(True))) or 0)
-    total_volume = round(float(db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0.0))) or 0.0), 2)
+    filters = [workspace_scope_filter(Transaction, current_user)]
+    dt_from = _parse_iso(date_from)
+    dt_to = _parse_iso(date_to)
+    if dt_from is not None:
+        filters.append(Transaction.created_at >= dt_from)
+    if dt_to is not None:
+        filters.append(Transaction.created_at <= dt_to)
+    if source and source != "all":
+        filters.append(Transaction.source == source.lower())
+
+    total = int(db.scalar(select(func.count(Transaction.id)).where(*filters)) or 0)
+    flagged = int(db.scalar(select(func.count(Transaction.id)).where(*filters, Transaction.is_flagged.is_(True))) or 0)
+    total_volume = round(float(db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0.0)).where(*filters)) or 0.0), 2)
     flagged_volume = round(
         float(
             db.scalar(
-                select(func.coalesce(func.sum(Transaction.amount), 0.0)).where(Transaction.is_flagged.is_(True))
+                select(func.coalesce(func.sum(Transaction.amount), 0.0)).where(*filters, Transaction.is_flagged.is_(True))
             )
             or 0.0
         ),
         2,
     )
 
-    source_rows = db.execute(select(Transaction.source, func.count(Transaction.id)).group_by(Transaction.source)).all()
+    source_rows = db.execute(select(Transaction.source, func.count(Transaction.id)).where(*filters).group_by(Transaction.source)).all()
     risk_rows = db.execute(
-        select(Transaction.risk_level, func.count(Transaction.id), func.coalesce(func.sum(Transaction.amount), 0.0)).group_by(
-            Transaction.risk_level
-        )
+        select(Transaction.risk_level, func.count(Transaction.id), func.coalesce(func.sum(Transaction.amount), 0.0))
+        .where(*filters)
+        .group_by(Transaction.risk_level)
     ).all()
     type_rows = db.execute(
         select(Transaction.tx_type, func.count(Transaction.id))
+        .where(*filters)
         .group_by(Transaction.tx_type)
         .order_by(desc(func.count(Transaction.id)))
     ).all()
-    case_rows = db.execute(select(FraudCase.status, func.count(FraudCase.id)).group_by(FraudCase.status)).all()
+    case_rows = db.execute(
+        select(FraudCase.status, func.count(FraudCase.id))
+        .join(FraudCase.transaction)
+        .where(*filters)
+        .group_by(FraudCase.status)
+    ).all()
 
     risk_map = {lvl: (int(cnt), round(float(vol or 0.0), 2)) for lvl, cnt, vol in risk_rows}
 
@@ -76,10 +109,22 @@ def export_transactions_csv(
     request: Request,
     risk_level: str | None = None,
     source: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    stmt = select(Transaction).order_by(desc(Transaction.created_at))
+    stmt = (
+        select(Transaction)
+        .where(workspace_scope_filter(Transaction, current_user))
+        .order_by(desc(Transaction.created_at))
+    )
+    dt_from = _parse_iso(date_from)
+    dt_to = _parse_iso(date_to)
+    if dt_from is not None:
+        stmt = stmt.where(Transaction.created_at >= dt_from)
+    if dt_to is not None:
+        stmt = stmt.where(Transaction.created_at <= dt_to)
     if risk_level and risk_level != "all":
         stmt = stmt.where(Transaction.risk_level == risk_level.lower())
     if source and source != "all":
@@ -156,7 +201,9 @@ def export_cases_csv(
     rows = (
         db.scalars(
             select(FraudCase)
+            .join(FraudCase.transaction)
             .options(joinedload(FraudCase.transaction), joinedload(FraudCase.assigned_to))
+            .where(workspace_scope_filter(Transaction, current_user))
             .order_by(desc(FraudCase.created_at))
             .limit(5000)
         )

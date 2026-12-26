@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import re
 import uuid
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.deps import get_client_ip, get_current_user, get_demo_sid
+from app.core.deps import get_client_ip, get_current_user, get_demo_sid, workspace_scope_filter
 from app.core.rate_limit import enforce_rate_limit
 from app.core.security import sanitize_csv_cell
 from app.models.batch_job import BatchJob
@@ -72,10 +73,15 @@ def _clean_optional_str(val: Any) -> str | None:
 
 @router.get("/jobs", response_model=list[BatchJobResponse], summary="List CSV batch scoring jobs")
 def list_batch_jobs(
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[BatchJobResponse]:
-    jobs = db.scalars(select(BatchJob).order_by(desc(BatchJob.created_at)).limit(50)).all()
+    jobs = db.scalars(
+        select(BatchJob)
+        .where(workspace_scope_filter(BatchJob, current_user))
+        .order_by(desc(BatchJob.created_at))
+        .limit(50)
+    ).all()
     return [BatchJobResponse.model_validate(j) for j in jobs]
 
 
@@ -112,6 +118,180 @@ def download_template(_: User = Depends(get_current_user)) -> StreamingResponse:
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=risklens_batch_template.csv"},
     )
+
+
+@router.post("/validate", summary="Validate and preview CSV rows before scoring or persisting (Q1)")
+async def validate_batch_csv(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    if not file.filename or not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only .csv files are accepted")
+
+    max_bytes = 10 * 1024 * 1024
+    chunks: list[bytes] = []
+    total_read = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > max_bytes:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="CSV file exceeds 10 MB limit")
+        chunks.append(chunk)
+    raw_bytes = b"".join(chunks)
+    if not raw_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded CSV file is empty")
+
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
+    dup_job = db.scalar(
+        select(BatchJob).where(
+            BatchJob.workspace_id == current_user.workspace_id,
+            BatchJob.file_hash == file_hash,
+        )
+    )
+
+    try:
+        df = pd.read_csv(io.BytesIO(raw_bytes))
+    except (UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Failed to parse CSV file. Ensure valid UTF-8 CSV format.") from exc
+
+    if df.empty:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="CSV contains header but no rows")
+
+    settings = get_settings()
+    is_demo = current_user.role == "demo"
+    max_rows = settings.demo_max_batch_rows if is_demo else settings.max_batch_upload_rows
+    if len(df) > max_rows:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"CSV has {len(df)} rows; maximum allowed per batch is {max_rows}",
+        )
+
+    detected_columns = [str(c) for c in df.columns]
+    missing_cols = sorted(REQUIRED_COLUMNS - set(detected_columns))
+
+    field_errors: list[dict[str, Any]] = []
+    valid_rows = 0
+    error_row_nums: set[int] = set()
+    pre_eligible = 0
+    post_eligible = 0
+    missing_step_count = 0
+    missing_old_org_count = 0
+    missing_new_org_count = 0
+    missing_new_dest_count = 0
+    seen_refs: set[str] = set()
+    duplicate_refs: list[str] = []
+
+    if not missing_cols:
+        for idx, row in df.iterrows():
+            row_num = int(idx) + 1
+            row_has_err = False
+
+            tx_type = str(row.get("type", "")).upper().strip()
+            if tx_type not in VALID_TYPES:
+                field_errors.append({"row": row_num, "field": "type", "error": f"Unsupported type '{tx_type}'"})
+                row_has_err = True
+
+            try:
+                amt = _clean_optional_float(row.get("amount"), field_name="amount", row_num=row_num)
+                if amt is None or amt <= 0:
+                    field_errors.append({"row": row_num, "field": "amount", "error": "Amount must be > 0"})
+                    row_has_err = True
+            except ValueError as exc:
+                field_errors.append({"row": row_num, "field": "amount", "error": str(exc)})
+                row_has_err = True
+
+            try:
+                st = _clean_optional_int(row.get("step"), field_name="step", row_num=row_num)
+                if st is None:
+                    missing_step_count += 1
+            except ValueError as exc:
+                field_errors.append({"row": row_num, "field": "step", "error": str(exc)})
+                row_has_err = True
+
+            try:
+                old_org = _clean_optional_float(row.get("oldbalanceOrg"), field_name="oldbalanceOrg", row_num=row_num)
+                if old_org is None:
+                    missing_old_org_count += 1
+            except ValueError as exc:
+                field_errors.append({"row": row_num, "field": "oldbalanceOrg", "error": str(exc)})
+                row_has_err = True
+
+            new_org = None
+            try:
+                new_org = _clean_optional_float(row.get("newbalanceOrig"), field_name="newbalanceOrig", row_num=row_num)
+                if new_org is None:
+                    missing_new_org_count += 1
+            except ValueError as exc:
+                field_errors.append({"row": row_num, "field": "newbalanceOrig", "error": str(exc)})
+                row_has_err = True
+
+            new_dest = None
+            try:
+                new_dest = _clean_optional_float(row.get("newbalanceDest"), field_name="newbalanceDest", row_num=row_num)
+                if new_dest is None:
+                    missing_new_dest_count += 1
+            except ValueError as exc:
+                field_errors.append({"row": row_num, "field": "newbalanceDest", "error": str(exc)})
+                row_has_err = True
+
+            if "isFraud" in df.columns:
+                try:
+                    lbl = _clean_optional_int(row.get("isFraud"), field_name="isFraud", row_num=row_num)
+                    if lbl is not None and lbl not in (0, 1):
+                        field_errors.append({"row": row_num, "field": "isFraud", "error": f"Invalid label '{lbl}' (expected 0 or 1)"})
+                        row_has_err = True
+                except ValueError as exc:
+                    field_errors.append({"row": row_num, "field": "isFraud", "error": str(exc)})
+                    row_has_err = True
+
+            ref_val = _clean_optional_str(row.get("txn_ref"))
+            if ref_val:
+                if ref_val in seen_refs:
+                    duplicate_refs.append(ref_val)
+                    field_errors.append({"row": row_num, "field": "txn_ref", "error": f"Duplicate reference '{ref_val}'"})
+                    row_has_err = True
+                seen_refs.add(ref_val)
+
+            if row_has_err:
+                error_row_nums.add(row_num)
+            else:
+                valid_rows += 1
+                if new_org is not None and new_dest is not None:
+                    post_eligible += 1
+                else:
+                    pre_eligible += 1
+
+    err_buf = io.StringIO()
+    err_writer = csv.writer(err_buf)
+    err_writer.writerow(["row", "field", "error"])
+    for fe in field_errors:
+        err_writer.writerow([fe["row"], sanitize_csv_cell(fe["field"]), sanitize_csv_cell(fe["error"])])
+
+    return {
+        "filename": re.sub(r"[\x00-\x1f\x7f]", "", Path(file.filename).name)[:255],
+        "file_hash": file_hash,
+        "is_duplicate_submission": dup_job is not None,
+        "duplicate_job_ref": dup_job.job_ref if dup_job else None,
+        "detected_columns": detected_columns,
+        "missing_required_columns": missing_cols,
+        "total_rows": len(df),
+        "valid_rows": valid_rows,
+        "error_rows": len(error_row_nums),
+        "duplicate_refs": duplicate_refs[:20],
+        "pre_payment_eligible_rows": pre_eligible,
+        "post_payment_eligible_rows": post_eligible,
+        "assumed_values_summary": {
+            "missing_step_defaulted_to_14": missing_step_count,
+            "missing_oldbalanceOrg_count": missing_old_org_count,
+            "missing_newbalanceOrig_count": missing_new_org_count,
+            "missing_newbalanceDest_count": missing_new_dest_count,
+        },
+        "field_errors": field_errors[:100],
+        "error_report_csv": err_buf.getvalue() if field_errors else "",
+    }
 
 
 @router.post("/upload", response_model=BatchJobResponse, status_code=status.HTTP_201_CREATED, summary="Upload CSV and execute persisted batch fraud prediction")
@@ -172,6 +352,7 @@ async def upload_batch_csv(
             detail=f"CSV missing required columns: {sorted(missing_cols)}",
         )
 
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
     job_ref = f"BATCH-{uuid.uuid4().hex[:8].upper()}"
     if not is_demo:
         job = BatchJob(
@@ -179,6 +360,8 @@ async def upload_batch_csv(
             filename=clean_filename,
             status="processing",
             total_rows=len(df),
+            workspace_id=current_user.workspace_id,
+            file_hash=file_hash,
             uploaded_by_id=current_user.id,
         )
         db.add(job)
@@ -273,6 +456,8 @@ async def upload_batch_csv(
                 rec,
                 source="batch_csv",
                 is_simulated=False,
+                workspace_id=current_user.workspace_id,
+                visibility="private",
                 created_by_id=current_user.id,
                 batch_job_id=job.id,
                 actual_label=rec.get("actual_label"),
@@ -334,10 +519,15 @@ async def upload_batch_csv(
 @router.get("/jobs/{job_id}/export", summary="Download scored CSV predictions for a batch job")
 def export_batch_results(
     job_id: int,
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    job = db.get(BatchJob, job_id)
+    job = db.scalar(
+        select(BatchJob).where(
+            BatchJob.id == job_id,
+            workspace_scope_filter(BatchJob, current_user),
+        )
+    )
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Batch job not found")
 

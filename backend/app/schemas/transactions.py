@@ -55,6 +55,9 @@ class TransactionResponse(BaseModel):
     txn_ref: str
     source: str
     is_simulated: bool
+    workspace_id: str = "default"
+    visibility: str = "private"
+    event_time: datetime | None = None
     batch_job_id: int | None = None
     step: int
     tx_type: str
@@ -75,6 +78,8 @@ class TransactionResponse(BaseModel):
     merchant_name: str | None = None
     actual_label: int | None = None
     ml_model_key: str
+    ml_model_version: str | None = None
+    scoring_mode: str = "post_payment"
     ml_probability: float
     ml_score: float
     rule_score: float

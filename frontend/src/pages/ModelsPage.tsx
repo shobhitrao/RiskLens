@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react'
 import {
   Bar,
   BarChart,
@@ -20,14 +20,61 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/form-controls'
 import { ErrorBanner, KpiCard, NoticeBanner, PageHeader } from '@/components/shared/StatusUI'
-import { formatPct } from '@/lib/utils'
+import { formatCurrency, formatPct } from '@/lib/utils'
 import type { MLModelRecord, ModelTelemetryResponse } from '@/types'
+
+interface ConfusionMatrix {
+  tp: number
+  fp: number
+  fn: number
+  tn: number
+}
+
+interface MissedFraudPayload {
+  total_records: number
+  labelled_count: number
+  missing_label_count: number
+  label_coverage_pct: number
+  hybrid_confusion: ConfusionMatrix
+  ml_only_confusion: ConfusionMatrix
+  rules_only_confusion: ConfusionMatrix
+  false_negatives: Array<{ id: number; txn_ref: string; name_orig: string; tx_type: string; amount: number; combined_score: number; ml_probability: number }>
+  false_positives: Array<{ id: number; txn_ref: string; name_orig: string; tx_type: string; amount: number; combined_score: number; ml_probability: number }>
+}
+
+interface DriftPayload {
+  status: string
+  sample_count: number
+  psi_score: number | null
+  psi_threshold?: number
+  drift_alert: boolean
+  reference_alert_rate_pct?: number
+  current_alert_rate_pct?: number
+  labelled_count?: number
+  brier_score: number | null
+  reliability_curve: Array<{ bin: string; mean_predicted_prob: number; observed_fraud_rate: number; count: number }>
+  note: string
+}
+
+interface ShadowSummaryPayload {
+  evaluated: number
+  candidate_model_key: string | null
+  disagreements?: number
+  disagreement_rate_pct: number
+  avg_latency_ms: number
+}
 
 export function ModelsPage() {
   const { isAdmin, isGuest } = useAuth()
   const { bundle: demoBundle } = useDemoData()
+  const [activeTab, setActiveTab] = useState<'overview' | 'missed' | 'drift' | 'shadow'>('overview')
   const [models, setModels] = useState<MLModelRecord[]>([])
   const [telemetry, setTelemetry] = useState<ModelTelemetryResponse | null>(null)
+  const [missedFraud, setMissedFraud] = useState<MissedFraudPayload | null>(null)
+  const [drift, setDrift] = useState<DriftPayload | null>(null)
+  const [shadowSummary, setShadowSummary] = useState<ShadowSummaryPayload | null>(null)
+  const [feedbackExport, setFeedbackExport] = useState<{ count: number; selection_bias_disclosure: string } | null>(null)
+  const [retrainResult, setRetrainResult] = useState<{ status: string; feedback_rows: number; min_required_feedback: number; note: string } | null>(null)
   const [selectedKey, setSelectedKey] = useState<string>('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -48,12 +95,20 @@ export function ModelsPage() {
     }
     try {
       setError(null)
-      const [list, tel] = await Promise.all([
+      const [list, tel, mf, dr, sh, fb] = await Promise.all([
         apiFetch<MLModelRecord[]>('/models'),
         apiFetch<ModelTelemetryResponse>('/models/telemetry').catch(() => null),
+        apiFetch<MissedFraudPayload>('/intelligence/missed-fraud').catch(() => null),
+        apiFetch<DriftPayload>('/intelligence/drift').catch(() => null),
+        apiFetch<ShadowSummaryPayload>('/intelligence/shadow/summary').catch(() => null),
+        apiFetch<{ count: number; selection_bias_disclosure: string }>('/intelligence/feedback/export').catch(() => null),
       ])
       setModels(list)
       setTelemetry(tel)
+      setMissedFraud(mf)
+      setDrift(dr)
+      setShadowSummary(sh)
+      setFeedbackExport(fb)
       if (!selectedKey && list.length > 0) {
         const active = list.find((m) => m.is_active) || list[0]
         setSelectedKey(active.model_key)
@@ -99,6 +154,41 @@ export function ModelsPage() {
     }
   }
 
+  const runShadowEval = async () => {
+    if (!selectedKey) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await apiFetch<{ evaluated: number; disagreement_rate_pct: number; avg_latency_ms: number }>(
+        '/intelligence/shadow/evaluate',
+        { method: 'POST', body: JSON.stringify({ candidate_model_key: selectedKey, limit: 50 }) }
+      )
+      setNotice(`Shadow eval on ${selectedKey}: ${res.evaluated} txns, ${res.disagreement_rate_pct}% disagreement, ${res.avg_latency_ms} ms avg.`)
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Shadow evaluation failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const runControlledRetrain = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await apiFetch<{ status: string; feedback_rows: number; min_required_feedback: number; note: string }>(
+        '/intelligence/retrain',
+        { method: 'POST' }
+      )
+      setRetrainResult(res)
+      setNotice(`Retrain candidate check: ${res.status} (${res.feedback_rows}/${res.min_required_feedback} feedback rows).`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Retrain check failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   if (loading) return <Skeleton className="h-96 w-full" />
   if (error && models.length === 0) return <ErrorBanner message={error} onRetry={load} />
 
@@ -124,7 +214,25 @@ export function ModelsPage() {
       {error && <ErrorBanner message={error} />}
       {notice && <NoticeBanner variant="success" title="Registry updated" description={notice} />}
 
-      {selected && (
+      <ModelsIntelligenceTabs
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        missedFraud={missedFraud}
+        drift={drift}
+        shadowSummary={shadowSummary}
+        feedbackExport={feedbackExport}
+        retrainResult={retrainResult}
+        isAdmin={isAdmin}
+        isGuest={isGuest}
+        selectedKey={selectedKey}
+        onRunShadow={runShadowEval}
+        onRetrain={runControlledRetrain}
+        busy={busy}
+      />
+
+      {activeTab === 'overview' && (
+        <>
+          {selected && (
         <NoticeBanner
           variant={selected.dataset_source === 'paysim_csv' ? 'success' : 'warning'}
           title={
@@ -401,6 +509,8 @@ export function ModelsPage() {
           </div>
         </div>
       )}
+        </>
+      )}
     </div>
   )
 }
@@ -410,6 +520,226 @@ function MetricBox({ label, value }: { label: string; value: string }) {
     <div className="rounded-lg border border-border bg-background py-2 px-2.5">
       <div className="text-[11px] text-muted-foreground">{label}</div>
       <div className="font-mono font-medium tabular-nums mt-0.5 text-foreground">{value}</div>
+    </div>
+  )
+}
+
+function ModelsIntelligenceTabs({
+  activeTab,
+  setActiveTab,
+  missedFraud,
+  drift,
+  shadowSummary,
+  feedbackExport,
+  retrainResult,
+  isAdmin,
+  isGuest,
+  selectedKey,
+  onRunShadow,
+  onRetrain,
+  busy,
+}: {
+  activeTab: 'overview' | 'missed' | 'drift' | 'shadow'
+  setActiveTab: (t: 'overview' | 'missed' | 'drift' | 'shadow') => void
+  missedFraud: MissedFraudPayload | null
+  drift: DriftPayload | null
+  shadowSummary: ShadowSummaryPayload | null
+  feedbackExport: { count: number; selection_bias_disclosure: string } | null
+  retrainResult: { status: string; feedback_rows: number; min_required_feedback: number; note: string } | null
+  isAdmin: boolean
+  isGuest: boolean
+  selectedKey: string
+  onRunShadow: () => void
+  onRetrain: () => void
+  busy: boolean
+}) {
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-1.5 border-b border-border pb-2">
+        {[
+          { id: 'overview', label: 'Overview & Metrics' },
+          { id: 'missed', label: 'Missed Fraud Explorer' },
+          { id: 'drift', label: 'Drift & Calibration' },
+          { id: 'shadow', label: 'Shadow & Retrain' },
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setActiveTab(t.id as 'overview' | 'missed' | 'drift' | 'shadow')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              activeTab === t.id
+                ? 'bg-primary text-primary-foreground'
+                : 'bg-muted/50 text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'missed' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Missed Fraud Explorer (FN / FP)</CardTitle>
+            <CardDescription>
+              {missedFraud
+                ? `${missedFraud.labelled_count} of ${missedFraud.total_records} records labelled (${missedFraud.label_coverage_pct}% coverage)`
+                : 'Labelled ground-truth comparison across ML, Rules, and Hybrid policy'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {!missedFraud ? (
+              <p className="text-xs text-muted-foreground">Sign in to inspect workspace missed-fraud records.</p>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  {[
+                    { name: 'Hybrid Policy', cm: missedFraud.hybrid_confusion },
+                    { name: 'ML Only', cm: missedFraud.ml_only_confusion },
+                    { name: 'Rules Only', cm: missedFraud.rules_only_confusion },
+                  ].map((item) => (
+                    <div key={item.name} className="rounded-lg border border-border p-3 space-y-1.5">
+                      <div className="font-medium text-foreground">{item.name}</div>
+                      <div className="grid grid-cols-2 gap-1 font-mono text-[11px]">
+                        <span>TP: {item.cm.tp}</span>
+                        <span>FP: {item.cm.fp}</span>
+                        <span className="text-danger">FN: {item.cm.fn}</span>
+                        <span>TN: {item.cm.tn}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="rounded-lg border border-border p-3">
+                    <div className="text-xs font-medium text-danger mb-2">
+                      False Negatives ({missedFraud.false_negatives.length})
+                    </div>
+                    {missedFraud.false_negatives.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">No missed fraud in labelled rows.</p>
+                    ) : (
+                      <ul className="space-y-1 text-xs">
+                        {missedFraud.false_negatives.slice(0, 6).map((r) => (
+                          <li key={r.id} className="flex justify-between font-mono">
+                            <span>{r.txn_ref} · {r.tx_type}</span>
+                            <span>{formatCurrency(r.amount)} ({Math.round(r.combined_score)}%)</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="rounded-lg border border-border p-3">
+                    <div className="text-xs font-medium text-warning mb-2">
+                      False Positives ({missedFraud.false_positives.length})
+                    </div>
+                    {missedFraud.false_positives.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">No false alarms in labelled rows.</p>
+                    ) : (
+                      <ul className="space-y-1 text-xs">
+                        {missedFraud.false_positives.slice(0, 6).map((r) => (
+                          <li key={r.id} className="flex justify-between font-mono">
+                            <span>{r.txn_ref} · {r.tx_type}</span>
+                            <span>{formatCurrency(r.amount)} ({Math.round(r.combined_score)}%)</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === 'drift' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Model Drift (PSI) & Probability Calibration</CardTitle>
+            <CardDescription>{drift?.note || 'Compares early vs recent scored score distributions and Brier calibration.'}</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {!drift ? (
+              <p className="text-xs text-muted-foreground">Drift telemetry unavailable in guest mode.</p>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <MetricBox label="Samples" value={String(drift.sample_count)} />
+                  <MetricBox label="PSI Score" value={drift.psi_score !== null ? drift.psi_score.toFixed(4) : 'N/A'} />
+                  <MetricBox label="Brier Score" value={drift.brier_score !== null ? drift.brier_score.toFixed(4) : 'N/A'} />
+                  <div className="rounded-lg border border-border bg-background py-2 px-2.5 flex items-center gap-2">
+                    {drift.drift_alert ? (
+                      <AlertTriangle className="h-4 w-4 text-warning" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4 text-primary" />
+                    )}
+                    <div>
+                      <div className="text-[11px] text-muted-foreground">Drift Status</div>
+                      <div className="text-xs font-medium">{drift.drift_alert ? 'Drift Alert' : drift.status === 'ok' ? 'Stable' : 'Pending'}</div>
+                    </div>
+                  </div>
+                </div>
+                {drift.reliability_curve.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-foreground">Reliability Curve (ML Probability vs Observed Fraud)</div>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                      {drift.reliability_curve.map((pt) => (
+                        <div key={pt.bin} className="rounded-lg border border-border p-2 font-mono">
+                          <div className="text-muted-foreground">{pt.bin}</div>
+                          <div>Pred: {(pt.mean_predicted_prob * 100).toFixed(1)}%</div>
+                          <div>Obs: {(pt.observed_fraud_rate * 100).toFixed(1)}%</div>
+                          <div className="text-[10px] text-muted-foreground">n={pt.count}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {activeTab === 'shadow' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Shadow Model Testing & Controlled Retrain</CardTitle>
+            <CardDescription>
+              Run candidate models silently without creating alerts or changing active decisions.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <MetricBox label="Shadow Evaluated" value={String(shadowSummary?.evaluated ?? 0)} />
+              <MetricBox label="Disagreement Rate" value={`${shadowSummary?.disagreement_rate_pct ?? 0}%`} />
+              <MetricBox label="Avg Shadow Latency" value={`${shadowSummary?.avg_latency_ms ?? 0} ms`} />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" disabled={busy || isGuest || !selectedKey} onClick={onRunShadow}>
+                Run Shadow Eval ({selectedKey || 'candidate'})
+              </Button>
+              {isAdmin && (
+                <Button size="sm" variant="outline" disabled={busy || isGuest} onClick={onRetrain}>
+                  Evaluate Retrain Candidate
+                </Button>
+              )}
+            </div>
+            {feedbackExport && (
+              <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs space-y-1">
+                <div className="font-medium text-foreground">Analyst Feedback Pool: {feedbackExport.count} labels</div>
+                <p className="text-muted-foreground">{feedbackExport.selection_bias_disclosure}</p>
+              </div>
+            )}
+            {retrainResult && (
+              <div className="rounded-lg border border-border p-3 text-xs space-y-1">
+                <div className="font-medium text-foreground">
+                  Retrain Gate: {retrainResult.status} ({retrainResult.feedback_rows}/{retrainResult.min_required_feedback} feedback rows)
+                </div>
+                <p className="text-muted-foreground">{retrainResult.note}</p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }
